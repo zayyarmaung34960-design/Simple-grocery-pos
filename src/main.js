@@ -1,0 +1,1629 @@
+import * as XLSX from 'xlsx';
+import { Capacitor } from '@capacitor/core';
+import { Filesystem, Directory } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
+import { GoogleAuth } from '@codetrix-studio/capacitor-google-auth';
+import { initializeApp } from 'firebase/app';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  signInWithCredential,
+  signInWithPopup,
+  signOut,
+  onAuthStateChanged
+} from 'firebase/auth';
+import {
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  query,
+  where,
+  onSnapshot
+} from 'firebase/firestore';
+
+const FOUNDER_EMAIL = 'zayyarmaung34960@gmail.com';
+
+const firebaseConfig = {
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || '',
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || '',
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || '',
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || '',
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
+  appId: import.meta.env.VITE_FIREBASE_APP_ID || ''
+};
+
+const WEB_CLIENT_ID = import.meta.env.VITE_GOOGLE_WEB_CLIENT_ID || '';
+
+const isFirebaseConfigured = Boolean(
+  firebaseConfig.apiKey &&
+  firebaseConfig.projectId &&
+  !firebaseConfig.apiKey.includes('YOUR_')
+);
+
+let auth = null;
+let db = null;
+
+if (isFirebaseConfigured) {
+  const app = initializeApp(firebaseConfig);
+  auth = getAuth(app);
+  db = initializeFirestore(app, {
+    localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
+  });
+}
+
+function initNativeGoogleAuth() {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    GoogleAuth.initialize({
+      clientId: WEB_CLIENT_ID,
+      scopes: ['profile', 'email'],
+      grantOfflineAccess: true
+    });
+  } catch (e) {
+    console.warn('GoogleAuth init:', e);
+  }
+}
+document.addEventListener('deviceready', initNativeGoogleAuth);
+initNativeGoogleAuth();
+
+// ============================================================================
+// Myanmar General Store Catalog, Brands & Units (Carton / Viss -> Smallest Unit)
+// ============================================================================
+const DEFAULT_BRANCHES = [
+  { id: 'shop_1', name: 'ဆိုင်(၁)', address: 'ပင်မကုန်စုံဆိုင် (၁)', phone: '09-000000001' },
+  { id: 'shop_2', name: 'ဆိုင်(၂)', address: 'ဆိုင်ခွဲ (၂)', phone: '09-000000002' },
+  { id: 'shop_3', name: 'ဆိုင်(၃)', address: 'ဆိုင်ခွဲ (၃)', phone: '09-000000003' }
+];
+
+const GROCERY_CATEGORIES = [
+  'မုန့်နှင့် ဖျော်ရည်',
+  'ကော်ဖီနှင့် လက်ဖက်ရည်',
+  'ခေါက်ဆွဲနှင့် အသင့်စား',
+  'ဆီနှင့် မီးဖိုချောင်သုံး',
+  'ဆပ်ပြာနှင့် တစ်ကိုယ်ရည်သုံး',
+  'တစ်ရှူးစိုနှင့် တစ်ရှူးခြောက်',
+  'အမွှေးတိုင်နှင့် ဖယောင်းတိုင်',
+  'ဗလာစာအုပ်နှင့် စာရေးကိရိယာ',
+  'အထွေထွေကုန်စုံ'
+];
+
+const MYANMAR_GROCERY_BRANDS = [
+  'Yum Yum (ယမ်းယမ်း)', 'MAMA (မားမား)', 'Goody (ဂွတ်ဒီး)', 'Premier (ပရီမီယာ)',
+  'Sunday (ဆန်းဒေး)', 'Super (စူပါ)', 'Royal Myanmar', 'Alpine / Loi Hein',
+  'ရွှေပုစွန်', 'Meizan', 'Ajinomoto', 'Ayam Brand',
+  'ရွှေဝါဆပ်ပြာ', 'E-Lan / Breeze', 'Sunlight', 'Lifebuoy / Lux',
+  'Colgate', 'Sunsilk / Clear', 'Paseo / Bella', 'ရွှေတံဆိပ် / နဂါးတံဆိပ်',
+  'ရွှေအိုး (ဗလာစာအုပ်)', 'Lancer / Faster', 'ရိုးရိုးတံဆိပ်'
+];
+
+// အကြီးဆုံး ၁ ဖာ / ၁ ပိဿာ မှ အသေးဆုံး ၁ ထုပ် / ၁ ချောင်း / ၁၀ ကျပ်သား အထိ
+const GROCERY_UNITS = [
+  '၁ ဖာ / ၁ ကတ်တွန် (Carton)',
+  '၁ ဒါဇင် (၁၂ ခု / ၁၂ ထုပ်)',
+  '၁ စည်း / ၁ တွဲ (၁၀ ထုပ်)',
+  '၁ ပိဿာ (၁၀၀ ကျပ်သား)',
+  '၅၀ ကျပ်သား (0.5 ပိဿာ)',
+  '၂၅ ကျပ်သား (၁ စိတ်)',
+  '၁၀ ကျပ်သား (အသေးဆုံးအချိန်)',
+  '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)'
+];
+
+const EXPENSE_CATEGORIES = [
+  'ကားခ / ကုန်ပို့ခ',
+  'အလုပ်သမားခ / ထမ်းခ',
+  'ဆိုင်ခန်းခ / မီတာခ',
+  'ကြွပ်ကြွပ်အိတ် / ထုပ်ပိုးစရိတ်',
+  'အထွေထွေအသုံးစရိတ်'
+];
+
+const FULL_GROCERY_PRESET = [
+  // မုန့်နှင့် ဖျော်ရည်
+  { category: 'မုန့်နှင့် ဖျော်ရည်', itemName: 'ခရက်ကာမုန့်ကြွပ် (အထုပ်သေး)', brandName: 'Goody (ဂွတ်ဒီး)', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 400, sellPrice: 500, qty: 60 },
+  { category: 'မုန့်နှင့် ဖျော်ရည်', itemName: 'နေကြာစေ့ (အထုပ်သေး)', brandName: 'ChaCha', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 400, sellPrice: 500, qty: 50 },
+  { category: 'မုန့်နှင့် ဖျော်ရည်', itemName: 'အာလူးကြော်ဘူး', brandName: 'Mr. Potato', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 2200, sellPrice: 2500, qty: 24 },
+  { category: 'မုန့်နှင့် ဖျော်ရည်', itemName: 'ပဲနို့ဘူး (၂၅၀ မီလီ)', brandName: 'Lactasoy / Vitamilk', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 850, sellPrice: 1000, qty: 48 },
+  { category: 'မုန့်နှင့် ဖျော်ရည်', itemName: 'အားဖြည့်အချိုရည်ဘူး', brandName: 'Shark / Sponsor', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 1000, sellPrice: 1200, qty: 48 },
+  { category: 'မုန့်နှင့် ဖျော်ရည်', itemName: 'ရေသန့် (၁ လီတာဘူး)', brandName: 'Alpine / Loi Hein', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 400, sellPrice: 500, qty: 60 },
+  // ကော်ဖီနှင့် လက်ဖက်ရည်
+  { category: 'ကော်ဖီနှင့် လက်ဖက်ရည်', itemName: 'ကော်ဖီမစ် (၁ ထုပ်လက်လီ)', brandName: 'Sunday (ဆန်းဒေး)', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 250, sellPrice: 300, qty: 120 },
+  { category: 'ကော်ဖီနှင့် လက်ဖက်ရည်', itemName: 'ကော်ဖီမစ် (အထုပ်ကြီး ၃၀ ထုပ်ပါ)', brandName: 'Premier (ပရီမီယာ)', unit: '၁ ဖာ / ၁ ကတ်တွန် (Carton)', costPrice: 8500, sellPrice: 9500, qty: 20 },
+  { category: 'ကော်ဖီနှင့် လက်ဖက်ရည်', itemName: 'ကော်ဖီမစ် (၁ ထုပ်လက်လီ)', brandName: 'Super (စူပါ)', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 280, sellPrice: 350, qty: 100 },
+  { category: 'ကော်ဖီနှင့် လက်ဖက်ရည်', itemName: 'လက်ဖက်ရည်မစ် (၁ ထုပ်လက်လီ)', brandName: 'Royal Myanmar', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 260, sellPrice: 350, qty: 100 },
+  // ခေါက်ဆွဲနှင့် အသင့်စား
+  { category: 'ခေါက်ဆွဲနှင့် အသင့်စား', itemName: 'ခေါက်ဆွဲခြောက် (၁ ထုပ်လက်လီ)', brandName: 'Yum Yum (ယမ်းယမ်း)', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 550, sellPrice: 650, qty: 90 },
+  { category: 'ခေါက်ဆွဲနှင့် အသင့်စား', itemName: 'ခေါက်ဆွဲခြောက် (၁ ဖာ / ၃၀ ထုပ်)', brandName: 'Yum Yum (ယမ်းယမ်း)', unit: '၁ ဖာ / ၁ ကတ်တွန် (Carton)', costPrice: 15800, sellPrice: 17000, qty: 15 },
+  { category: 'ခေါက်ဆွဲနှင့် အသင့်စား', itemName: 'ခေါက်ဆွဲခြောက် (၁ ထုပ်လက်လီ)', brandName: 'MAMA (မားမား)', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 600, sellPrice: 700, qty: 80 },
+  { category: 'ခေါက်ဆွဲနှင့် အသင့်စား', itemName: 'ငါးသေတ္တာဘူး', brandName: 'Ayam Brand', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 2800, sellPrice: 3200, qty: 30 },
+  // ဆီနှင့် မီးဖိုချောင်သုံး
+  { category: 'ဆီနှင့် မီးဖိုချောင်သုံး', itemName: 'ပဲဆီသန့် (၁ ပိဿာ)', brandName: 'ရွှေပုစွန်', unit: '၁ ပိဿာ (၁၀၀ ကျပ်သား)', costPrice: 14500, sellPrice: 16000, qty: 25 },
+  { category: 'ဆီနှင့် မီးဖိုချောင်သုံး', itemName: 'ပဲဆီသန့် (၁၀ ကျပ်သားခွဲရောင်း)', brandName: 'ရွှေပုစွန်', unit: '၁၀ ကျပ်သား (အသေးဆုံးအချိန်)', costPrice: 1450, sellPrice: 1700, qty: 40 },
+  { category: 'ဆီနှင့် မီးဖိုချောင်သုံး', itemName: 'ဟင်းရွက်ဆီ (၁ လီတာဘူး)', brandName: 'Meizan', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 7800, sellPrice: 8500, qty: 30 },
+  { category: 'ဆီနှင့် မီးဖိုချောင်သုံး', itemName: 'ငံပြာရည်ပုလင်း', brandName: 'ရွှေပုစွန်', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 1800, sellPrice: 2200, qty: 24 },
+  { category: 'ဆီနှင့် မီးဖိုချောင်သုံး', itemName: 'အချိုမှုန့် (အထုပ်သေး)', brandName: 'Ajinomoto', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 400, sellPrice: 500, qty: 60 },
+  { category: 'ဆီနှင့် မီးဖိုချောင်သုံး', itemName: 'သကြား (၁ ပိဿာ)', brandName: 'ရိုးရိုးတံဆိပ်', unit: '၁ ပိဿာ (၁၀၀ ကျပ်သား)', costPrice: 4800, sellPrice: 5500, qty: 30 },
+  // ဆပ်ပြာနှင့် တစ်ကိုယ်ရည်သုံး
+  { category: 'ဆပ်ပြာနှင့် တစ်ကိုယ်ရည်သုံး', itemName: 'အဝတ်လျှော်ဆပ်ပြာတောင့်', brandName: 'ရွှေဝါဆပ်ပြာ', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 1100, sellPrice: 1300, qty: 50 },
+  { category: 'ဆပ်ပြာနှင့် တစ်ကိုယ်ရည်သုံး', itemName: 'ဆပ်ပြာမှုန့် (အထုပ်သေး)', brandName: 'E-Lan / Breeze', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 400, sellPrice: 500, qty: 80 },
+  { category: 'ဆပ်ပြာနှင့် တစ်ကိုယ်ရည်သုံး', itemName: 'ပန်းကန်ဆေးဆပ်ပြာရည် (အထုပ်)', brandName: 'Sunlight', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 1300, sellPrice: 1500, qty: 40 },
+  { category: 'ဆပ်ပြာနှင့် တစ်ကိုယ်ရည်သုံး', itemName: 'ရေချိုးဆပ်ပြာခဲ', brandName: 'Lifebuoy / Lux', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 1200, sellPrice: 1500, qty: 36 },
+  { category: 'ဆပ်ပြာနှင့် တစ်ကိုယ်ရည်သုံး', itemName: 'သွားတိုက်ဆေးဘူး', brandName: 'Colgate', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 1800, sellPrice: 2200, qty: 30 },
+  { category: 'ဆပ်ပြာနှင့် တစ်ကိုယ်ရည်သုံး', itemName: 'ခေါင်းလျှော်ရည် (အထုပ်သေး)', brandName: 'Sunsilk / Clear', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 150, sellPrice: 200, qty: 150 },
+  // တစ်ရှူးစိုနှင့် တစ်ရှူးခြောက်
+  { category: 'တစ်ရှူးစိုနှင့် တစ်ရှူးခြောက်', itemName: 'တစ်ရှူးခြောက် (အထုပ်ကြီး)', brandName: 'Paseo / Bella', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 1500, sellPrice: 1800, qty: 40 },
+  { category: 'တစ်ရှူးစိုနှင့် တစ်ရှူးခြောက်', itemName: 'တစ်ရှူးခြောက် (အိတ်ဆောင်အသေး)', brandName: 'Paseo / Bella', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 350, sellPrice: 500, qty: 60 },
+  { category: 'တစ်ရှူးစိုနှင့် တစ်ရှူးခြောက်', itemName: 'တစ်ရှူးစို (Wet Wipes အထုပ်ကြီး)', brandName: 'Paseo / Bella', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 1800, sellPrice: 2200, qty: 30 },
+  { category: 'တစ်ရှူးစိုနှင့် တစ်ရှူးခြောက်', itemName: 'တစ်ရှူးစို (Wet Wipes အသေး)', brandName: 'Paseo / Bella', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 550, sellPrice: 700, qty: 50 },
+  // အမွှေးတိုင်နှင့် ဖယောင်းတိုင်
+  { category: 'အမွှေးတိုင်နှင့် ဖယောင်းတိုင်', itemName: 'ဖယောင်းတိုင် (၁ ထုပ်)', brandName: 'ရွှေတံဆိပ် / နဂါးတံဆိပ်', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 800, sellPrice: 1000, qty: 60 },
+  { category: 'အမွှေးတိုင်နှင့် ဖယောင်းတိုင်', itemName: 'အမွှေးတိုင် (စန္ဒကူး / နှင်းဆီ ၁ ထုပ်)', brandName: 'ရွှေတံဆိပ် / နဂါးတံဆိပ်', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 600, sellPrice: 800, qty: 60 },
+  // ဗလာစာအုပ်နှင့် စာရေးကိရိယာ
+  { category: 'ဗလာစာအုပ်နှင့် စာရေးကိရိယာ', itemName: 'ဗလာစာအုပ် (စာမျက်နှာ ၈၀)', brandName: 'ရွှေအိုး (ဗလာစာအုပ်)', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 650, sellPrice: 800, qty: 80 },
+  { category: 'ဗလာစာအုပ်နှင့် စာရေးကိရိယာ', itemName: 'ဗလာစာအုပ် (စာမျက်နှာ ၁၂၀)', brandName: 'ရွှေအိုး (ဗလာစာအုပ်)', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 950, sellPrice: 1200, qty: 60 },
+  { category: 'ဗလာစာအုပ်နှင့် စာရေးကိရိယာ', itemName: 'ဘောပင် (အပြာ / အနက်)', brandName: 'Lancer / Faster', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 300, sellPrice: 400, qty: 100 },
+  { category: 'ဗလာစာအုပ်နှင့် စာရေးကိရိယာ', itemName: 'ခဲတံ (HB / 2B)', brandName: 'Lancer / Faster', unit: '၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)', costPrice: 200, sellPrice: 300, qty: 80 }
+];
+
+const formatKs = (n) => Number(n || 0).toLocaleString('en-US') + ' Ks';
+const todayISO = () => new Date().toISOString().slice(0, 10);
+const monthStartISO = () => todayISO().slice(0, 8) + '01';
+const uid = (p = 'id') => `${p}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+const voucherNoFor = (bIdx) => `INV-G${bIdx}-${Date.now().toString().slice(-6)}`;
+
+// Bluetooth ESC/POS & Universal Receipt Printer Engine
+let btCharacteristic = null;
+
+async function connectBluetoothPrinter() {
+  if (!navigator.bluetooth) {
+    throw new Error('Web Bluetooth မရပါ — System Print ခလုတ်ကို အသုံးပြုပါ');
+  }
+  const device = await navigator.bluetooth.requestDevice({
+    acceptAllDevices: true,
+    optionalServices: [
+      '000018f0-0000-1000-8000-00805f9b34fb',
+      '49535343-fe7d-4ae5-8fa9-9fafd205e455',
+      'e7810a71-73ae-499d-8c15-faa9aef0c3f2'
+    ]
+  });
+  const server = await device.gatt.connect();
+  const services = await server.getPrimaryServices();
+  for (const service of services) {
+    const chars = await service.getCharacteristics();
+    for (const ch of chars) {
+      if (ch.properties.write || ch.properties.writeWithoutResponse) {
+        btCharacteristic = ch;
+        return device.name || 'Bluetooth Printer';
+      }
+    }
+  }
+  throw new Error('Printer မတွေ့ပါ — System Print ကို အသုံးပြုပါ');
+}
+
+async function printEscPosBluetooth(receiptText) {
+  if (!btCharacteristic) await connectBluetoothPrinter();
+  const encoder = new TextEncoder();
+  const initBytes = new Uint8Array([0x1b, 0x40]);
+  const bodyBytes = encoder.encode(receiptText + '\n\n\n');
+  const cutBytes = new Uint8Array([0x1d, 0x56, 0x41, 0x10]);
+  const full = new Uint8Array(initBytes.length + bodyBytes.length + cutBytes.length);
+  full.set(initBytes, 0);
+  full.set(bodyBytes, initBytes.length);
+  full.set(cutBytes, initBytes.length + bodyBytes.length);
+
+  for (let i = 0; i < full.length; i += 100) {
+    const chunk = full.slice(i, i + 100);
+    if (btCharacteristic.properties.writeWithoutResponse) {
+      await btCharacteristic.writeValueWithoutResponse(chunk);
+    } else {
+      await btCharacteristic.writeValue(chunk);
+    }
+  }
+}
+
+function buildReceiptPlainText(bizName, branchName, branchPhone, v) {
+  const lines = [
+    '================================',
+    `       ${bizName}`,
+    `       ${branchName}`,
+    branchPhone ? `       Tel: ${branchPhone}` : '',
+    '================================',
+    `Voucher : ${v.voucherNo}`,
+    `Date    : ${v.date} ${v.time || ''}`,
+    `Customer: ${v.customerName}`,
+    `Payment : ${v.paymentMethod}`,
+    '--------------------------------'
+  ].filter(Boolean);
+
+  (v.items || []).forEach((it) => {
+    lines.push(`${it.itemName} (${it.brandName})`);
+    lines.push(`  ${it.qty} x ${Number(it.sellPrice).toLocaleString()} = ${(it.qty * it.sellPrice).toLocaleString()} Ks`);
+  });
+
+  lines.push('--------------------------------');
+  if (Number(v.discount || 0) > 0) lines.push(`Discount: -${Number(v.discount).toLocaleString()} Ks`);
+  lines.push(`TOTAL   : ${Number(v.totalAmount).toLocaleString()} Ks`);
+  if (Number(v.receivedAmount || 0) > 0) {
+    lines.push(`Paid    : ${Number(v.receivedAmount).toLocaleString()} Ks`);
+    lines.push(`Change  : ${Math.max(0, Number(v.receivedAmount) - Number(v.totalAmount)).toLocaleString()} Ks`);
+  }
+  lines.push('================================');
+  lines.push('   ဝယ်ယူအားပေးမှု ကျေးဇူးတင်ပါသည်');
+  lines.push('================================');
+  return lines.join('\n');
+}
+
+// Auth & Multi-Tenant SaaS Subscription
+const SESSION_KEY = 'grocerypos_session';
+const TENANTS_KEY = 'grocerypos_tenants';
+
+async function resolveProfile(user) {
+  const email = (user.email || '').trim().toLowerCase();
+  if (email === FOUNDER_EMAIL.toLowerCase()) {
+    return {
+      email,
+      displayName: user.displayName || 'App Founder',
+      role: 'founder',
+      tenantId: 'founder_master',
+      assignedBranchId: 'all_shops',
+      tenant: { tenantId: 'founder_master', businessName: 'Simple Grocery POS (Founder)', ownerEmail: email, planStatus: 'active', expireDate: '2099-12-31' }
+    };
+  }
+
+  if (isFirebaseConfigured && db && navigator.onLine) {
+    try {
+      const uRef = doc(db, 'users', email);
+      const uSnap = await getDoc(uRef);
+      if (uSnap.exists()) {
+        const uData = uSnap.data();
+        const tSnap = await getDoc(doc(db, 'tenants', uData.tenantId));
+        const tenant = tSnap.exists() ? tSnap.data() : null;
+        const prof = { ...uData, email, displayName: user.displayName || email, tenant };
+        localStorage.setItem(`g_prof_${email}`, JSON.stringify(prof));
+        return prof;
+      }
+      const tid = `tenant_${email.replace(/[^a-z0-9]/g, '_')}`;
+      const exp = new Date();
+      exp.setDate(exp.getDate() + 30);
+      const newTenant = { tenantId: tid, businessName: `${user.displayName || 'ကုန်စုံဆိုင်'} POS`, ownerEmail: email, planStatus: 'active', expireDate: exp.toISOString().slice(0, 10) };
+      const newUser = { email, role: 'owner', tenantId: tid, assignedBranchId: 'all_shops' };
+      await setDoc(doc(db, 'tenants', tid), newTenant);
+      await setDoc(uRef, newUser);
+      const prof = { ...newUser, displayName: user.displayName || email, tenant: newTenant };
+      localStorage.setItem(`g_prof_${email}`, JSON.stringify(prof));
+      return prof;
+    } catch (err) {
+      console.warn('Firestore profile fallback:', err);
+    }
+  }
+
+  const cached = localStorage.getItem(`g_prof_${email}`);
+  if (cached) return JSON.parse(cached);
+
+  const localTid = `tenant_${email.replace(/[^a-z0-9]/g, '_')}`;
+  return {
+    email,
+    displayName: user.displayName || email,
+    role: 'owner',
+    tenantId: localTid,
+    assignedBranchId: 'all_shops',
+    tenant: { tenantId: localTid, businessName: 'ကုန်စုံဆိုင် Simple POS', ownerEmail: email, planStatus: 'active', expireDate: '2027-12-31' }
+  };
+}
+
+async function fetchTenants() {
+  if (isFirebaseConfigured && db && navigator.onLine) {
+    try {
+      const snap = await getDocs(collection(db, 'tenants'));
+      const list = snap.docs.map((d) => d.data());
+      localStorage.setItem(TENANTS_KEY, JSON.stringify(list));
+      return list;
+    } catch (e) { console.warn(e); }
+  }
+  return JSON.parse(localStorage.getItem(TENANTS_KEY) || '[]');
+}
+
+// Multi-Branch Store (Separate Firestore collections prefixed with grocery_ so it never mixes with Rice POS)
+class GroceryStore {
+  constructor(profile, onUpdate) {
+    this.profile = profile;
+    this.tenantId = profile.tenantId;
+    this.onUpdate = onUpdate;
+    this.activeBranch = (profile.role === 'manager' || profile.role === 'staff') ? (profile.assignedBranchId || 'shop_1') : 'shop_1';
+    this.state = {
+      branches: [],
+      inventory: [],
+      sales: [],
+      purchases: [],
+      expenses: [],
+      transfers: [],
+      receivables: [],
+      customBrands: [...MYANMAR_GROCERY_BRANDS],
+      ownerPin: profile.tenant?.ownerPin || '1234',
+      cart: [],
+      heldOrders: []
+    };
+    this.unsubs = [];
+
+    const saved = localStorage.getItem(`g_data_${this.tenantId}`);
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      this.state = {
+        ...this.state,
+        ...parsed,
+        customBrands: parsed.customBrands?.length ? parsed.customBrands : [...MYANMAR_GROCERY_BRANDS],
+        ownerPin: parsed.ownerPin || profile.tenant?.ownerPin || '1234',
+        cart: []
+      };
+    }
+    this.seedDefaults();
+    this.bindCloud();
+  }
+
+  save() {
+    const { cart, ...rest } = this.state;
+    localStorage.setItem(`g_data_${this.tenantId}`, JSON.stringify(rest));
+    this.onUpdate();
+  }
+
+  async updateOwnerPassword(newPass) {
+    const cleanPass = String(newPass || '').trim();
+    this.state.ownerPin = cleanPass;
+    this.save();
+    if (isFirebaseConfigured && db && this.tenantId !== 'founder_master') {
+      try {
+        await setDoc(doc(db, 'tenants', this.tenantId), { ownerPin: cleanPass }, { merge: true });
+      } catch (e) { console.warn(e); }
+    }
+  }
+
+  async put(col, id, data) {
+    const payload = { ...data, id, tenantId: this.tenantId };
+    const list = this.state[col] || [];
+    const idx = list.findIndex((x) => x.id === id);
+    if (idx >= 0) list[idx] = payload; else list.unshift(payload);
+    this.state[col] = [...list];
+    this.save();
+    if (isFirebaseConfigured && db) {
+      try { await setDoc(doc(db, `grocery_${col}`, id), payload, { merge: true }); } catch (e) { console.warn(e); }
+    }
+  }
+
+  async remove(col, id) {
+    this.state[col] = (this.state[col] || []).filter((x) => x.id !== id);
+    this.save();
+    if (isFirebaseConfigured && db) {
+      try { await deleteDoc(doc(db, `grocery_${col}`, id)); } catch (e) { console.warn(e); }
+    }
+  }
+
+  async seedDefaults() {
+    const seedFlag = `g_seeded_v1_${this.tenantId}`;
+    if (this.state.branches.length === 0 && !localStorage.getItem(seedFlag)) {
+      for (let i = 0; i < DEFAULT_BRANCHES.length; i++) {
+        const b = DEFAULT_BRANCHES[i];
+        await this.put('branches', `${this.tenantId}_${b.id}`, {
+          branchId: b.id, order: i + 1, name: b.name, address: b.address, phone: b.phone
+        });
+      }
+    }
+    if (this.state.inventory.length === 0 && !localStorage.getItem(seedFlag)) {
+      for (const b of DEFAULT_BRANCHES) {
+        for (let i = 0; i < FULL_GROCERY_PRESET.length; i++) {
+          const item = FULL_GROCERY_PRESET[i];
+          const qty = b.id === 'shop_1' ? item.qty : Math.max(6, Math.floor(item.qty * 0.5));
+          await this.put('inventory', `${this.tenantId}_${b.id}_g_${i}`, { branchId: b.id, ...item, expiryDate: '', qty });
+        }
+      }
+    }
+    localStorage.setItem(seedFlag, '1');
+  }
+
+  bindCloud() {
+    if (!isFirebaseConfigured || !db) return;
+    if (this.tenantId !== 'founder_master') {
+      this.unsubs.push(onSnapshot(doc(db, 'tenants', this.tenantId), (snap) => {
+        if (snap.exists() && snap.data().ownerPin) {
+          this.state.ownerPin = snap.data().ownerPin;
+          this.save();
+        }
+      }, (err) => console.warn(err)));
+    }
+    ['branches', 'inventory', 'sales', 'purchases', 'expenses', 'transfers', 'receivables'].forEach((col) => {
+      const q = query(collection(db, `grocery_${col}`), where('tenantId', '==', this.tenantId));
+      this.unsubs.push(onSnapshot(q, (snap) => {
+        if (!snap.empty || localStorage.getItem(`g_seeded_v1_${this.tenantId}`)) {
+          const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+          if (col === 'branches') docs.sort((a, b) => (a.order || 99) - (b.order || 99));
+          this.state[col] = docs;
+          this.save();
+        }
+      }, (err) => console.warn(err)));
+    });
+  }
+
+  getBranches() {
+    if (this.state.branches.length > 0) {
+      return [...this.state.branches].sort((a, b) => (a.order || 99) - (b.order || 99));
+    }
+    return DEFAULT_BRANCHES.map((b, i) => ({ branchId: b.id, order: i + 1, name: b.name, address: b.address, phone: b.phone }));
+  }
+
+  getBranchName(bId) {
+    if (bId === 'all_shops') return 'ပေါင်းချုပ် (ဆိုင်အားလုံး)';
+    const found = this.getBranches().find((b) => b.branchId === bId);
+    return found ? found.name : bId;
+  }
+
+  getSummary(start, end) {
+    const inRange = (d) => (!start || d >= start) && (!end || d <= end);
+    const calc = (bId) => {
+      const sList = this.state.sales.filter((s) => s.branchId === bId && inRange(s.date));
+      const eList = this.state.expenses.filter((e) => e.branchId === bId && inRange(e.date));
+      const rList = this.state.receivables.filter((r) => r.branchId === bId && Number(r.balance || 0) > 0);
+      const iList = this.state.inventory.filter((i) => i.branchId === bId);
+      const sales = sList.reduce((a, s) => a + Number(s.totalAmount || 0), 0);
+      const cogs = sList.reduce((a, s) => a + Number(s.totalCost || 0), 0);
+      const expenses = eList.reduce((a, e) => a + Number(e.amount || 0), 0);
+      const receivables = rList.reduce((a, r) => a + Number(r.balance || 0), 0);
+      const stockQty = iList.reduce((a, i) => a + Number(i.qty || 0), 0);
+      return { sales, cogs, expenses, receivables, stockQty, netProfit: sales - cogs - expenses };
+    };
+    const branches = this.getBranches();
+    const map = {};
+    const total = { sales: 0, cogs: 0, expenses: 0, receivables: 0, stockQty: 0, netProfit: 0 };
+    branches.forEach((b) => {
+      const m = calc(b.branchId);
+      map[b.branchId] = m;
+      total.sales += m.sales; total.cogs += m.cogs; total.expenses += m.expenses;
+      total.receivables += m.receivables; total.stockQty += m.stockQty; total.netProfit += m.netProfit;
+    });
+    map.all_shops = total;
+    return map;
+  }
+}
+
+// Multi-Sheet Excel Export
+async function exportExcel(store, start, end) {
+  const wb = XLSX.utils.book_new();
+  const branches = store.getBranches();
+  const sum = store.getSummary(start, end);
+
+  const s1Rows = [
+    [`${store.profile?.tenant?.businessName || 'Simple Grocery POS'} - ပေါင်းချုပ်စာရင်း (${start} ~ ${end})`],
+    [],
+    ['စာရင်းခေါင်းစဉ်', ...branches.map((b) => b.name), 'ပေါင်းချုပ် (စုစုပေါင်း)'],
+    ['စုစုပေါင်း ရောင်းရငွေ (Sales)', ...branches.map((b) => sum[b.branchId]?.sales || 0), sum.all_shops.sales],
+    ['ကုန်ကျစရိတ် / အရင်း (COGS)', ...branches.map((b) => sum[b.branchId]?.cogs || 0), sum.all_shops.cogs],
+    ['အထွေထွေအသုံးစရိတ် (Expenses)', ...branches.map((b) => sum[b.branchId]?.expenses || 0), sum.all_shops.expenses],
+    ['အကြွေးရရန်ကျန် (Receivables)', ...branches.map((b) => sum[b.branchId]?.receivables || 0), sum.all_shops.receivables],
+    ['လက်ကျန်ပစ္စည်း (Stock Qty)', ...branches.map((b) => sum[b.branchId]?.stockQty || 0), sum.all_shops.stockQty],
+    ['အသားတင်အမြတ် (Net Profit)', ...branches.map((b) => sum[b.branchId]?.netProfit || 0), sum.all_shops.netProfit]
+  ];
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(s1Rows), 'ပေါင်းချုပ်စာရင်း');
+
+  const inRange = (d) => (!start || d >= start) && (!end || d <= end);
+  branches.forEach((b, idx) => {
+    const sheetTitle = `${b.name} (${idx + 1})`.slice(0, 30);
+    const rows = [[`${b.name} (${start} ~ ${end})`], [], ['အမျိုးအစား', 'ကုန်ပစ္စည်းအမည်', 'တံဆိပ်', 'ယူနစ်', 'အရင်းဈေး', 'ရောင်းဈေး', 'လက်ကျန်']];
+    store.state.inventory.filter((i) => i.branchId === b.branchId).forEach((i) => rows.push([i.category || '', i.itemName, i.brandName, i.unit, i.costPrice, i.sellPrice, i.qty]));
+    rows.push([], ['ရက်စွဲ', 'ဘောင်ချာ', 'ဝယ်သူ', 'ပေးချေမှု', 'ရောင်းရငွေ', 'အမြတ်']);
+    store.state.sales.filter((s) => s.branchId === b.branchId && inRange(s.date)).forEach((s) => rows.push([s.date, s.voucherNo, s.customerName, s.paymentMethod, s.totalAmount, s.profit]));
+    rows.push([], ['ရက်စွဲ', 'အဝင်ပစ္စည်းအမည်', 'တံဆိပ်', 'ယူနစ်', 'အရေအတွက်', 'စုစုပေါင်းအရင်း']);
+    store.state.purchases.filter((p) => p.branchId === b.branchId && inRange(p.date)).forEach((p) => rows.push([p.date, p.itemName, p.brandName, p.unit, p.qty, p.totalCost]));
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), sheetTitle);
+  });
+
+  const fileName = `SimpleGroceryPOS_${todayISO()}.xlsx`;
+  if (Capacitor.isNativePlatform()) {
+    const b64 = XLSX.write(wb, { bookType: 'xlsx', type: 'base64' });
+    const saved = await Filesystem.writeFile({ path: fileName, data: b64, directory: Directory.Cache });
+    await Share.share({ title: fileName, url: saved.uri, dialogTitle: 'Excel ဖိုင် သိမ်းဆည်းရန်' });
+  } else {
+    XLSX.writeFile(wb, fileName);
+  }
+}
+
+// UI Controller & Modals
+const root = document.getElementById('app');
+let profile = null, store = null, tab = 'pos', previewPOS = false, tenants = [], qProd = '', selectedCat = 'ALL', rStart = monthStartISO(), rEnd = todayISO(), loginErrMsg = '', uiRoleMode = 'owner';
+
+function toast(msg) {
+  const old = document.querySelector('.toast');
+  if (old) old.remove();
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.textContent = msg;
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 3000);
+}
+
+function openChangePasswordModal() {
+  const modal = document.createElement('div');
+  modal.className = 'modal-backdrop';
+  modal.innerHTML = `
+    <div class="modal-box">
+      <div class="card-title">🔐 Owner စကားဝှက် (Password) ပြောင်းလဲရန်</div>
+      <p style="font-size:12px; color:#64748b; margin-bottom:10px;">
+        ဆိုင်ပိုင်ရှင် (Owner) စိတ်ကြိုက် စကားဝှက် (အနည်းဆုံး ၄ လုံး) သတ်မှတ်နိုင်ပါသည်။ (မူလ Password မှာ <strong>1234</strong> ဖြစ်ပါသည်)
+      </p>
+      <div class="field" style="margin-bottom:8px;"><label>လက်ရှိ စကားဝှက်</label><input id="cp-old" type="password" placeholder="1234" /></div>
+      <div class="field" style="margin-bottom:8px;"><label>စကားဝှက် အသစ်</label><input id="cp-new" type="text" placeholder="မိမိစိတ်ကြိုက် Password အသစ်" /></div>
+      <div class="field" style="margin-bottom:12px;"><label>စကားဝှက် အသစ် ထပ်ရိုက်ပါ</label><input id="cp-confirm" type="text" placeholder="Password အသစ် ထပ်ရိုက်ပါ" /></div>
+      <div style="display:flex; gap:8px; margin-bottom:10px;">
+        <button id="cp-save" class="btn btn-primary" style="flex:1;">✅ စကားဝှက် ပြောင်းလဲမည်</button>
+        <button id="cp-cancel" class="btn btn-outline">ပိတ်မည်</button>
+      </div>
+      <div style="border-top:1px solid #e2e8f0; padding-top:8px; text-align:center;">
+        <button id="cp-reset-owner" class="btn btn-xs btn-outline">🔄 မေ့နေပါက Owner Account ဖြင့် အသစ်ပြန်သတ်မှတ်မည်</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(modal);
+  document.getElementById('cp-cancel').onclick = () => modal.remove();
+  document.getElementById('cp-save').onclick = async () => {
+    const oldVal = document.getElementById('cp-old').value.trim();
+    const newVal = document.getElementById('cp-new').value.trim();
+    const confVal = document.getElementById('cp-confirm').value.trim();
+    if (oldVal !== String(store.state.ownerPin || '1234')) return toast('❌ လက်ရှိ စကားဝှက် မှားယွင်းနေပါသည်');
+    if (newVal.length < 4) return toast('စကားဝှက်အသစ် အနည်းဆုံး ၄ လုံး ထည့်ပါ');
+    if (newVal !== confVal) return toast('စကားဝှက်အသစ် နှစ်ခု မတူညီပါ');
+    await store.updateOwnerPassword(newVal);
+    modal.remove();
+    toast(`✅ Owner စကားဝှက်အသစ် (${newVal}) သို့ ပြောင်းလဲပြီးပါပြီ`);
+  };
+  document.getElementById('cp-reset-owner').onclick = async () => {
+    const newVal = document.getElementById('cp-new').value.trim();
+    if (newVal.length < 4) return toast('အပေါ်ရှိ "စကားဝှက် အသစ်" အကွက်တွင် အနည်းဆုံး ၄ လုံး အရင်ရိုက်ပါ');
+    if (!confirm(`Owner Account (${profile.email}) ဖြင့် စကားဝှက်ကို "${newVal}" သို့ ပြောင်းမည်လား?`)) return;
+    await store.updateOwnerPassword(newVal);
+    modal.remove();
+    toast(`✅ Owner စကားဝှက်ကို "${newVal}" သို့ ပြောင်းလဲပြီးပါပြီ`);
+  };
+}
+
+function requireOwnerPassword(actionTitle, onSuccess) {
+  const modal = document.createElement('div');
+  modal.className = 'modal-backdrop';
+  modal.innerHTML = `
+    <div class="modal-box">
+      <div class="card-title">🔐 Owner Password အတည်ပြုပါ</div>
+      <p style="font-size:12px; color:#64748b; margin-bottom:10px;">
+        <strong>${actionTitle}</strong> ပြုလုပ်ရန် ဆိုင်ပိုင်ရှင် စကားဝှက် ထည့်သွင်းပါ။
+      </p>
+      <div class="field" style="margin-bottom:12px;"><label>Owner Password</label><input id="pin-verify-inp" type="password" placeholder="Password ရိုက်ပါ" /></div>
+      <div style="display:flex; gap:8px;">
+        <button id="pin-ok" class="btn btn-primary" style="flex:1;">အတည်ပြုမည်</button>
+        <button id="pin-cancel" class="btn btn-outline">မလုပ်တော့ပါ</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(modal);
+  const inp = document.getElementById('pin-verify-inp');
+  inp.focus();
+  document.getElementById('pin-cancel').onclick = () => modal.remove();
+  document.getElementById('pin-ok').onclick = async () => {
+    if (inp.value.trim() === String(store.state.ownerPin || '1234')) {
+      modal.remove();
+      await onSuccess();
+    } else {
+      toast('❌ Owner Password မှားယွင်းနေပါသည်');
+      inp.value = '';
+      inp.focus();
+    }
+  };
+}
+
+// Carton / Viss / Bundle Split Modal (၁ ဖာ / ၁ ပိဿာ -> ၁ ထုပ် / ၁၀ ကျပ်သား စသည်)
+function openPackSplitModal(invItem) {
+  const modal = document.createElement('div');
+  modal.className = 'modal-backdrop';
+  const isViss = invItem.unit.includes('၁ ပိဿာ');
+  const defaultPieces = invItem.unit.includes('ဒါဇင်') ? 12 : invItem.unit.includes('စည်း') ? 10 : isViss ? 10 : 30;
+
+  modal.innerHTML = `
+    <div class="modal-box">
+      <div class="card-title">📦 ဖာ / ပိဿာ / စည်း ခွဲရောင်းရန်</div>
+      <p style="font-size:13px; margin-bottom:10px;">
+        <strong>${invItem.itemName} (${invItem.brandName})</strong><br/>
+        လက်ရှိယူနစ်: ${invItem.unit} (လက်ကျန်: <strong>${invItem.qty}</strong>)
+      </p>
+      <div class="form-grid" style="margin-bottom:12px;">
+        <div class="field"><label>ခွဲထုတ်မည့် အရေအတွက် (ဖာ/ပိဿာ)</label><input id="sp-bags" type="number" value="1" min="1" max="${invItem.qty}" /></div>
+        <div class="field"><label>၁ ဖာ/ပိဿာတွင် ပါဝင်သည့် အရေအတွက်</label><input id="sp-mult" type="number" value="${defaultPieces}" min="2" /></div>
+        <div class="field">
+          <label>ပြောင်းလဲမည့် လက်လီယူနစ်အသေး</label>
+          <select id="sp-target">
+            <option value="၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း (အသေးဆုံးလက်လီ)">၁ ထုပ် / ၁ ဘူး / ၁ အုပ် / ၁ ချောင်း</option>
+            <option value="၁၀ ကျပ်သား (အသေးဆုံးအချိန်)" ${isViss ? 'selected' : ''}>၁၀ ကျပ်သား (အသေးဆုံးအချိန်)</option>
+            <option value="၂၅ ကျပ်သား (၁ စိတ်)">၂၅ ကျပ်သား (၁ စိတ်)</option>
+          </select>
+        </div>
+        <div class="field"><label>လက်လီ တစ်ခုချင်း ရောင်းဈေး (Ks)</label><input id="sp-sell" type="number" placeholder="ဥပမာ - 500 သို့မဟုတ် 1700" /></div>
+      </div>
+      <div style="display:flex; gap:8px;">
+        <button id="sp-confirm" class="btn btn-primary" style="flex:1;">✅ ခွဲထုတ်မည်</button>
+        <button id="sp-cancel" class="btn btn-outline">ပိတ်မည်</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(modal);
+  document.getElementById('sp-cancel').onclick = () => modal.remove();
+  document.getElementById('sp-confirm').onclick = async () => {
+    const splitQty = Number(document.getElementById('sp-bags').value || 0);
+    const mult = Number(document.getElementById('sp-mult').value || 0);
+    if (splitQty <= 0 || splitQty > Number(invItem.qty) || mult < 2) return toast('အရေအတွက် မှန်ကန်စွာ ထည့်ပါ');
+    const targetUnit = document.getElementById('sp-target').value;
+    const unitCost = Math.round(Number(invItem.costPrice || 0) / mult);
+    const customSell = Number(document.getElementById('sp-sell').value || 0);
+    const defaultSell = customSell > 0 ? customSell : Math.round((Number(invItem.sellPrice || 0) / mult) / 50) * 50;
+    const addedUnits = splitQty * mult;
+
+    await store.put('inventory', invItem.id, { ...invItem, qty: Number(invItem.qty) - splitQty });
+    const existingSmall = store.state.inventory.find((x) => x.branchId === invItem.branchId && x.itemName === invItem.itemName && x.brandName === invItem.brandName && x.unit === targetUnit);
+    if (existingSmall) {
+      await store.put('inventory', existingSmall.id, { ...existingSmall, qty: Number(existingSmall.qty || 0) + addedUnits, costPrice: unitCost, sellPrice: customSell > 0 ? customSell : existingSmall.sellPrice });
+    } else {
+      await store.put('inventory', uid('prod'), { branchId: invItem.branchId, category: invItem.category || 'အထွေထွေကုန်စုံ', itemName: invItem.itemName, brandName: invItem.brandName, unit: targetUnit, costPrice: unitCost, sellPrice: defaultSell, expiryDate: invItem.expiryDate || '', qty: addedUnits });
+    }
+    modal.remove();
+    toast(`${splitQty} ယူနစ်ကို လက်လီ ${addedUnits} ခု သို့ ခွဲပြီးပါပြီ`);
+  };
+}
+
+function openReceiptModal(voucher) {
+  const bizName = store.profile?.tenant?.businessName || 'Simple Grocery POS';
+  const br = store.getBranches().find((b) => b.branchId === voucher.branchId) || {};
+  const brName = br.name || voucher.branchId;
+  const brPhone = br.phone || '';
+  const plainText = buildReceiptPlainText(bizName, brName, brPhone, voucher);
+
+  const modal = document.createElement('div');
+  modal.className = 'modal-backdrop';
+  modal.innerHTML = `
+    <div class="modal-box">
+      <div class="card-title">
+        <span>🧾 ဘောင်ချာထုတ်ရန် (Receipt Print)</span>
+        <button id="rc-close" class="btn btn-xs btn-outline">✕ ပိတ်မည်</button>
+      </div>
+      <div id="printable-receipt" class="receipt-paper">
+        <div style="text-align:center; font-weight:bold; font-size:15px;">${bizName}</div>
+        <div style="text-align:center; font-size:12px;">${brName} ${brPhone ? `• ${brPhone}` : ''}</div>
+        <div style="border-top:1px dashed #000; margin:6px 0;"></div>
+        <div>ဘောင်ချာ: <strong>${voucher.voucherNo}</strong></div>
+        <div>ရက်စွဲ: ${voucher.date} ${voucher.time || ''}</div>
+        <div>ဝယ်သူ: ${voucher.customerName} (${voucher.paymentMethod})</div>
+        <div style="border-top:1px dashed #000; margin:6px 0;"></div>
+        ${(voucher.items || []).map((it) => `
+          <div style="margin-bottom:4px;">
+            <div><strong>${it.itemName}</strong> (${it.brandName})</div>
+            <div style="display:flex; justify-content:space-between;"><span>${formatKs(it.sellPrice)} × ${it.qty}</span><span>${formatKs(it.sellPrice * it.qty)}</span></div>
+          </div>
+        `).join('')}
+        <div style="border-top:1px dashed #000; margin:6px 0;"></div>
+        ${Number(voucher.discount || 0) > 0 ? `<div style="display:flex; justify-content:space-between;"><span>လျှော့ဈေး:</span><span>-${formatKs(voucher.discount)}</span></div>` : ''}
+        <div style="display:flex; justify-content:space-between; font-size:14px; font-weight:bold;"><span>စုစုပေါင်း:</span><span>${formatKs(voucher.totalAmount)}</span></div>
+        ${Number(voucher.receivedAmount || 0) > 0 ? `<div style="display:flex; justify-content:space-between;"><span>ပေးငွေ:</span><span>${formatKs(voucher.receivedAmount)}</span></div><div style="display:flex; justify-content:space-between;"><span>ပြန်အမ်းငွေ:</span><span>${formatKs(Math.max(0, Number(voucher.receivedAmount) - Number(voucher.totalAmount)))}</span></div>` : ''}
+        <div style="border-top:1px dashed #000; margin:6px 0;"></div>
+        <div style="text-align:center;">ဝယ်ယူအားပေးမှု ကျေးဇူးတင်ပါသည်</div>
+      </div>
+      <div style="display:grid; grid-template-columns:1fr; gap:8px; margin-top:12px;">
+        <button id="btn-bt-print" class="btn btn-primary btn-block">🔵 Bluetooth Printer ဖြင့် တိုက်ရိုက်ထုတ်မည်</button>
+        <button id="btn-sys-print" class="btn btn-gold btn-block">🖨️ Wi-Fi / USB / Android Printer ဖြင့် ထုတ်မည်</button>
+        <button id="btn-share-rc" class="btn btn-outline btn-block">📲 Viber / Messenger သို့ ဘောင်ချာပို့မည်</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(modal);
+  document.getElementById('rc-close').onclick = () => modal.remove();
+  document.getElementById('btn-bt-print').onclick = async () => {
+    try { await printEscPosBluetooth(plainText); toast('Bluetooth Printer ဖြင့် ထုတ်ပြီးပါပြီ'); } catch (e) { toast(e.message); }
+  };
+  document.getElementById('btn-sys-print').onclick = () => window.print();
+  document.getElementById('btn-share-rc').onclick = async () => {
+    if (Capacitor.isNativePlatform()) {
+      await Share.share({ title: voucher.voucherNo, text: plainText, dialogTitle: 'ဘောင်ချာ ပေးပို့ရန်' });
+    } else if (navigator.share) {
+      await navigator.share({ title: voucher.voucherNo, text: plainText });
+    } else {
+      await navigator.clipboard.writeText(plainText);
+      toast('ဘောင်ချာစာသား Copy ကူးပြီးပါပြီ');
+    }
+  };
+}
+
+async function startSession(p) {
+  loginErrMsg = '';
+  profile = p;
+  uiRoleMode = (p.role === 'staff' || p.role === 'manager') ? 'cashier' : 'owner';
+  if (p.role === 'founder') tenants = await fetchTenants();
+  if (store) store.unsubs.forEach((u) => u());
+  store = new GroceryStore(p, () => render());
+  render();
+}
+
+function render() {
+  if (!profile) {
+    root.innerHTML = `
+      <div class="login-wrap"><div class="login-card">
+        <div class="brand-badge">🛒</div>
+        <h1>Simple Grocery POS</h1>
+        <p>မြန်မာကုန်စုံဆိုင်နှင့် မီနီမတ်သီးသန့် Multi-Branch &amp; SaaS စနစ်</p>
+        ${loginErrMsg ? `<div style="background:#fee2e2; color:#991b1b; padding:10px; border-radius:10px; font-size:12px; margin-bottom:12px; text-align:left;"><strong>Google Login:</strong> ${loginErrMsg}</div>` : ''}
+        <button id="btn-g" class="btn btn-primary btn-block" style="padding:14px;">🔐 Google Account ဖြင့် ဝင်ရောက်မည်</button>
+        <div style="margin:14px 0; font-size:12px; color:#94a3b8;">— သို့မဟုတ် Email ဖြင့် တိုက်ရိုက်ဝင်ရန် —</div>
+        <div style="display:flex; gap:8px;">
+          <input id="off-email" type="email" value="${FOUNDER_EMAIL}" placeholder="example@gmail.com" style="flex:1; padding:10px; border:1.5px solid #e2e8f0; border-radius:10px;" />
+          <button id="btn-off" class="btn btn-outline">ဝင်မည်</button>
+        </div>
+      </div></div>`;
+    document.getElementById('btn-g').onclick = async () => {
+      try {
+        if (!isFirebaseConfigured) {
+          const u = { email: FOUNDER_EMAIL, displayName: 'Founder (Local Mode)' };
+          localStorage.setItem(SESSION_KEY, JSON.stringify(u));
+          return startSession(await resolveProfile(u));
+        }
+        let fbUser;
+        if (Capacitor.isNativePlatform()) {
+          initNativeGoogleAuth();
+          const g = await GoogleAuth.signIn();
+          const idToken = g?.authentication?.idToken;
+          if (!idToken) throw new Error('Google ID Token မရရှိပါ');
+          fbUser = (await signInWithCredential(auth, GoogleAuthProvider.credential(idToken))).user;
+        } else {
+          fbUser = (await signInWithPopup(auth, new GoogleAuthProvider())).user;
+        }
+        localStorage.setItem(SESSION_KEY, JSON.stringify({ email: fbUser.email, displayName: fbUser.displayName }));
+        startSession(await resolveProfile(fbUser));
+      } catch (e) {
+        loginErrMsg = (e && (e.message || e.error || JSON.stringify(e))) || 'Error';
+        render();
+      }
+    };
+    document.getElementById('btn-off').onclick = async () => {
+      const email = document.getElementById('off-email').value.trim().toLowerCase();
+      if (!email) return toast('Email ထည့်ပါ');
+      const u = { email, displayName: email.split('@')[0] };
+      localStorage.setItem(SESSION_KEY, JSON.stringify(u));
+      startSession(await resolveProfile(u));
+    };
+    return;
+  }
+
+  if (profile.role === 'founder' && !previewPOS) {
+    root.innerHTML = `
+      <div class="topbar">
+        <div class="topbar-title"><h2>👑 Simple Grocery POS — Founder Panel</h2></div>
+        <div class="topbar-actions">
+          <button id="go-pos" class="btn btn-gold btn-sm">🏪 POS စနစ် ဖွင့်ကြည့်ရန်</button>
+          <button id="out-btn" class="btn btn-outline btn-sm">ထွက်မည်</button>
+        </div>
+      </div>
+      <div class="container">
+        <div class="card">
+          <div class="card-title">➕ ကုန်စုံဆိုင်ပိုင်ရှင်အကောင့် (Tenant) အသစ်ဖွင့်ပေးရန်</div>
+          <div class="form-grid">
+            <div class="field"><label>ကုန်စုံဆိုင်အမည်</label><input id="t-biz" placeholder="ရွှေမင်းသား ကုန်စုံဆိုင်" /></div>
+            <div class="field"><label>ဆိုင်ပိုင်ရှင် Gmail</label><input id="t-mail" type="email" placeholder="owner@gmail.com" /></div>
+            <div class="field"><label>သက်တမ်း</label><select id="t-days"><option value="30">၃၀ ရက် (၁ လ Free)</option><option value="365">၃၆၅ ရက် (၁ နှစ်)</option></select></div>
+            <div class="field" style="display:flex; align-items:flex-end;"><button id="t-add" class="btn btn-primary btn-block">အကောင့်ဖွင့်ပေးမည်</button></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-title">📋 ဆိုင်ပိုင်ရှင်များစာရင်း (${tenants.length} ဆိုင်)</div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>ဆိုင်အမည်</th><th>Gmail</th><th>အခြေအနေ</th><th>သက်တမ်းကုန်ရက်</th><th>စီမံရန်</th></tr></thead>
+            <tbody>
+              ${tenants.map((t) => `<tr>
+                <td><strong>${t.businessName}</strong></td><td>${t.ownerEmail}</td>
+                <td><span class="badge ${t.planStatus === 'active' ? 'badge-active' : 'badge-expired'}">${t.planStatus.toUpperCase()}</span></td>
+                <td>${t.expireDate}</td>
+                <td style="display:flex; gap:6px;">
+                  <button class="btn btn-sm btn-outline" data-tog="${t.tenantId}" data-st="${t.planStatus}">${t.planStatus === 'active' ? 'ပိတ်မည်' : 'ပြန်ဖွင့်မည်'}</button>
+                  <button class="btn btn-sm btn-primary" data-ext="${t.tenantId}" data-ex="${t.expireDate}">+၃၀ ရက်</button>
+                </td>
+              </tr>`).join('')}
+            </tbody>
+          </table></div>
+        </div>
+      </div>`;
+    document.getElementById('go-pos').onclick = () => { previewPOS = true; render(); };
+    document.getElementById('out-btn').onclick = async () => { localStorage.removeItem(SESSION_KEY); if (auth) await signOut(auth); profile = null; render(); };
+    document.getElementById('t-add').onclick = async () => {
+      const b = document.getElementById('t-biz').value.trim(), m = document.getElementById('t-mail').value.trim().toLowerCase(), d = Number(document.getElementById('t-days').value);
+      if (!b || !m) return toast('ဆိုင်အမည်နှင့် Gmail ဖြည့်ပါ');
+      const tid = `tenant_${m.replace(/[^a-z0-9]/g, '_')}`;
+      const exp = new Date(); exp.setDate(exp.getDate() + d);
+      const tObj = { tenantId: tid, businessName: b, ownerEmail: m, planStatus: 'active', expireDate: exp.toISOString().slice(0, 10) };
+      if (isFirebaseConfigured && db && navigator.onLine) {
+        await setDoc(doc(db, 'tenants', tid), tObj);
+        await setDoc(doc(db, 'users', m), { email: m, role: 'owner', tenantId: tid, assignedBranchId: 'all_shops' });
+      }
+      tenants = [tObj, ...tenants.filter((x) => x.tenantId !== tid)];
+      localStorage.setItem(TENANTS_KEY, JSON.stringify(tenants));
+      toast('ဆိုင်ပိုင်ရှင်အကောင့် ဖွင့်ပြီးပါပြီ'); render();
+    };
+    root.querySelectorAll('[data-tog]').forEach((btn) => btn.onclick = async () => {
+      const next = btn.dataset.st === 'active' ? 'expired' : 'active';
+      if (isFirebaseConfigured && db && navigator.onLine) await updateDoc(doc(db, 'tenants', btn.dataset.tog), { planStatus: next });
+      tenants = tenants.map((t) => t.tenantId === btn.dataset.tog ? { ...t, planStatus: next } : t);
+      localStorage.setItem(TENANTS_KEY, JSON.stringify(tenants)); render();
+    });
+    root.querySelectorAll('[data-ext]').forEach((btn) => btn.onclick = async () => {
+      const dt = new Date(btn.dataset.ex || todayISO()); dt.setDate(dt.getDate() + 30);
+      const ne = dt.toISOString().slice(0, 10);
+      if (isFirebaseConfigured && db && navigator.onLine) await updateDoc(doc(db, 'tenants', btn.dataset.ext), { planStatus: 'active', expireDate: ne });
+      tenants = tenants.map((t) => t.tenantId === btn.dataset.ext ? { ...t, planStatus: 'active', expireDate: ne } : t);
+      localStorage.setItem(TENANTS_KEY, JSON.stringify(tenants)); render();
+    });
+    return;
+  }
+
+  if (profile.tenant?.planStatus === 'expired') {
+    root.innerHTML = `<div class="login-wrap"><div class="login-card"><h1>⏳ သက်တမ်းကုန်ဆုံးပါပြီ</h1><p>ဆက်လက်အသုံးပြုရန် App Founder ထံ ဆက်သွယ်၍ သက်တမ်းတိုးပေးပါရန်။</p><button id="exp-out" class="btn btn-primary btn-block">ထွက်မည်</button></div></div>`;
+    document.getElementById('exp-out').onclick = () => { localStorage.removeItem(SESSION_KEY); profile = null; render(); };
+    return;
+  }
+
+  const isOwnerMode = uiRoleMode === 'owner';
+  const branches = store.getBranches();
+  if (store.activeBranch !== 'all_shops' && !branches.some((b) => b.branchId === store.activeBranch)) {
+    store.activeBranch = branches[0]?.branchId || 'shop_1';
+  }
+  const activeB = store.activeBranch;
+  const sum = store.getSummary(rStart, rEnd);
+  const kpi = sum[activeB] || { sales: 0, netProfit: 0, stockQty: 0, receivables: 0 };
+
+  root.innerHTML = `
+    <div class="topbar">
+      <div class="topbar-title">
+        <h2>🛒 Simple Grocery POS</h2>
+        <span class="sync-pill ${navigator.onLine ? '' : 'offline'}">${navigator.onLine ? '● Sync' : '● Offline'}</span>
+      </div>
+      <div class="topbar-actions">
+        <button id="btn-role-switch" class="btn btn-sm ${isOwnerMode ? 'btn-gold' : 'btn-outline'}">
+          ${isOwnerMode ? '👔 Owner Mode' : '🧑‍💻 Cashier Mode'}
+        </button>
+        ${isOwnerMode ? `<button id="btn-top-pass" class="btn btn-outline btn-sm">🔐 Password ပြောင်း</button>` : ''}
+        ${profile.role === 'founder' ? `<button id="bk-f" class="btn btn-gold btn-sm">👑 Founder</button>` : ''}
+        ${isOwnerMode ? `<button id="ex-btn" class="btn btn-gold btn-sm">📊 Excel</button>` : ''}
+        <button id="lo-btn" class="btn btn-outline btn-sm">ထွက်မည်</button>
+      </div>
+    </div>
+
+    <div class="branch-bar">
+      ${branches.map((b) => `<button class="branch-chip ${activeB === b.branchId ? 'active' : ''}" data-br="${b.branchId}">🏪 ${b.name}</button>`).join('')}
+      ${isOwnerMode ? `<button class="branch-chip consolidated ${activeB === 'all_shops' ? 'active' : ''}" data-br="all_shops">📈 ပေါင်းချုပ် (${branches.length})</button>` : ''}
+      ${isOwnerMode ? `<button id="btn-quick-add-branch" class="btn btn-xs btn-outline">➕ ဆိုင်ထပ်တိုးရန်</button>` : ''}
+    </div>
+
+    <div class="nav-tabs">
+      <button class="nav-tab ${tab === 'pos' ? 'active' : ''}" data-tb="pos">🧾 POS အရောင်း</button>
+      <button class="nav-tab ${tab === 'inv' ? 'active' : ''}" data-tb="inv">📦 ကုန်ပစ္စည်း &amp; အဝင်</button>
+      <button class="nav-tab ${tab === 'trf' ? 'active' : ''}" data-tb="trf">🚚 ဆိုင်ခွဲလွှဲပြောင်း</button>
+      <button class="nav-tab ${tab === 'fin' ? 'active' : ''}" data-tb="fin">💸 စရိတ် &amp; အကြွေး</button>
+      ${isOwnerMode ? `<button class="nav-tab ${tab === 'rep' ? 'active' : ''}" data-tb="rep">📊 ပေါင်းချုပ် Report</button>` : ''}
+      ${isOwnerMode ? `<button class="nav-tab ${tab === 'set' ? 'active' : ''}" data-tb="set">⚙️ ဆိုင်ခွဲ &amp; Password</button>` : ''}
+    </div>
+
+    <div class="container">
+      <div class="kpi-grid">
+        <div class="kpi-card"><div class="kpi-label">${store.getBranchName(activeB)} ရောင်းရငွေ</div><div class="kpi-val">${formatKs(kpi.sales)}</div></div>
+        ${isOwnerMode ? `<div class="kpi-card gold"><div class="kpi-label">အသားတင်အမြတ်</div><div class="kpi-val" style="color:#0f766e;">${formatKs(kpi.netProfit)}</div></div>` : ''}
+        <div class="kpi-card"><div class="kpi-label">လက်ကျန်ပစ္စည်း</div><div class="kpi-val">${kpi.stockQty.toLocaleString()}</div></div>
+        <div class="kpi-card danger"><div class="kpi-label">အကြွေးရရန်ကျန်</div><div class="kpi-val" style="color:#dc2626;">${formatKs(kpi.receivables)}</div></div>
+      </div>
+      <div id="body-area"></div>
+    </div>`;
+
+  document.getElementById('btn-role-switch').onclick = () => {
+    if (uiRoleMode === 'owner') {
+      uiRoleMode = 'cashier';
+      if (tab === 'rep' || tab === 'set') tab = 'pos';
+      if (store.activeBranch === 'all_shops') store.activeBranch = branches[0]?.branchId || 'shop_1';
+      toast('🧑‍💻 Cashier Mode သို့ ပြောင်းလိုက်ပါပြီ');
+      render();
+    } else {
+      requireOwnerPassword('Owner Mode သို့ ပြန်ဝင်ခြင်း', () => {
+        uiRoleMode = 'owner';
+        toast('👔 Owner Mode ဖွင့်ပြီးပါပြီ');
+        render();
+      });
+    }
+  };
+
+  if (document.getElementById('btn-top-pass')) document.getElementById('btn-top-pass').onclick = openChangePasswordModal;
+  if (document.getElementById('btn-quick-add-branch')) document.getElementById('btn-quick-add-branch').onclick = () => { tab = 'set'; render(); };
+  if (document.getElementById('bk-f')) document.getElementById('bk-f').onclick = () => { previewPOS = false; render(); };
+  document.getElementById('lo-btn').onclick = async () => { localStorage.removeItem(SESSION_KEY); if (auth) await signOut(auth); profile = null; render(); };
+  if (document.getElementById('ex-btn')) document.getElementById('ex-btn').onclick = async () => { await exportExcel(store, rStart, rEnd); toast('Excel ဖိုင် ထုတ်ပြီးပါပြီ'); };
+
+  root.querySelectorAll('[data-br]').forEach((b) => b.onclick = () => {
+    store.activeBranch = b.dataset.br;
+    store.state.cart = [];
+    if (b.dataset.br === 'all_shops') tab = 'rep';
+    render();
+  });
+  root.querySelectorAll('[data-tb]').forEach((b) => b.onclick = () => { tab = b.dataset.tb; render(); });
+
+  const area = document.getElementById('body-area');
+  if (tab === 'pos') renderPOS(area);
+  else if (tab === 'inv') renderInv(area);
+  else if (tab === 'trf') renderTrf(area);
+  else if (tab === 'fin') renderFin(area);
+  else if (tab === 'rep') renderRep(area);
+  else if (tab === 'set') renderSettings(area);
+}
+
+// ============================================================================
+// Tab 1: POS Counter Billing (Zero Keyboard Bug + Category Filter + Quick Cash)
+// ============================================================================
+function renderPOS(el) {
+  if (store.activeBranch === 'all_shops') {
+    el.innerHTML = `<div class="card">အရောင်းဖွင့်ရန် အပေါ်ဘားမှ ဆိုင်ခွဲတစ်ခုခုကို ရွေးချယ်ပါ။</div>`;
+    return;
+  }
+
+  el.innerHTML = `
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-title">
+          <span>🛒 ကုန်ပစ္စည်း ရွေးချယ်ရန်</span>
+          ${store.state.heldOrders.length > 0 ? `<button id="btn-resume-hold" class="btn btn-xs btn-gold">⏸️ ဆိုင်းထားသောစာရင်း (${store.state.heldOrders.length})</button>` : ''}
+        </div>
+        <div id="pos-cat-bar" class="cat-bar">
+          <button class="cat-chip ${selectedCat === 'ALL' ? 'active' : ''}" data-cat="ALL">အားလုံး</button>
+          ${GROCERY_CATEGORIES.map((c) => `<button class="cat-chip ${selectedCat === c ? 'active' : ''}" data-cat="${c}">${c}</button>`).join('')}
+        </div>
+        <div class="field" style="margin-bottom:10px;">
+          <input id="q-prod" type="text" autocomplete="off" placeholder="🔍 မုန့်၊ ခေါက်ဆွဲ၊ ဆီ၊ ဆပ်ပြာ၊ စာအုပ် အမည်/တံဆိပ် ရိုက်ရှာပါ..." value="${qProd}" />
+        </div>
+        <div id="pos-prod-grid" class="prod-grid"></div>
+      </div>
+      <div class="card" id="pos-cart-panel"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">🕒 အရောင်းဘောင်ချာ မှတ်တမ်းများ</div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>ဘောင်ချာ</th><th>ရက်စွဲ</th><th>ဝယ်သူ</th><th>ပေးချေမှု</th><th class="num">စုစုပေါင်း</th><th>လုပ်ဆောင်ချက်</th></tr></thead>
+        <tbody>
+          ${store.state.sales.filter((s) => s.branchId === store.activeBranch).slice(0, 20).map((s) => `
+            <tr>
+              <td><strong>${s.voucherNo}</strong></td>
+              <td>${s.date}</td>
+              <td>${s.customerName}</td>
+              <td><span class="badge ${s.paymentMethod === 'Credit' ? 'badge-credit' : 'badge-active'}">${s.paymentMethod}</span></td>
+              <td class="num"><strong>${formatKs(s.totalAmount)}</strong></td>
+              <td style="display:flex; gap:5px;">
+                <button class="btn btn-xs btn-primary" data-print-sale="${s.id}">🖨️ ဘောင်ချာ</button>
+                <button class="btn btn-xs btn-danger" data-del-sale="${s.id}">ဖျက်မည်</button>
+              </td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table></div>
+    </div>
+  `;
+
+  function updateProductGridOnly() {
+    const gridEl = document.getElementById('pos-prod-grid');
+    if (!gridEl) return;
+    const term = qProd.trim().toLowerCase();
+    const items = store.state.inventory.filter((i) => {
+      if (i.branchId !== store.activeBranch) return false;
+      if (selectedCat !== 'ALL' && (i.category || '') !== selectedCat) return false;
+      return `${i.itemName} ${i.brandName} ${i.category || ''} ${i.unit}`.toLowerCase().includes(term);
+    });
+
+    gridEl.innerHTML = items.length === 0
+      ? `<p style="color:#64748b; font-size:13px;">ရှာဖွေသော ကုန်ပစ္စည်း မတွေ့ပါ</p>`
+      : items.map((i) => {
+        const isSplittable = i.unit.includes('ဖာ') || i.unit.includes('ဒါဇင်') || i.unit.includes('စည်း') || i.unit.includes('၁ ပိဿာ');
+        return `
+          <div class="prod-item ${Number(i.qty) <= 5 ? 'low-stock' : ''}" data-add="${i.id}">
+            <span class="prod-brand">${i.brandName}</span>
+            <div class="prod-name">${i.itemName}</div>
+            <div class="prod-meta">${i.unit.split(' (')[0]} • ကျန်: <strong>${i.qty}</strong></div>
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-top:5px;">
+              <span class="prod-price" style="margin:0;">${formatKs(i.sellPrice)}</span>
+              ${isSplittable && Number(i.qty) > 0 ? `<button class="btn btn-xs btn-outline" data-split-pos="${i.id}">📦 ခွဲရောင်း</button>` : ''}
+            </div>
+          </div>
+        `;
+      }).join('');
+
+    gridEl.querySelectorAll('[data-add]').forEach((card) => {
+      card.onclick = (e) => {
+        if (e.target.dataset.splitPos) return;
+        const it = store.state.inventory.find((x) => x.id === card.dataset.add);
+        if (!it) return;
+        const ex = store.state.cart.find((x) => x.invId === it.id);
+        if (ex) ex.qty += 1;
+        else store.state.cart.push({ invId: it.id, itemName: it.itemName, brandName: it.brandName, unit: it.unit, costPrice: Number(it.costPrice), sellPrice: Number(it.sellPrice), qty: 1 });
+        updateCartPanelOnly();
+      };
+    });
+
+    gridEl.querySelectorAll('[data-split-pos]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const it = store.state.inventory.find((x) => x.id === btn.dataset.splitPos);
+        if (it) openPackSplitModal(it);
+      };
+    });
+  }
+
+  function updateCartPanelOnly() {
+    const cartEl = document.getElementById('pos-cart-panel');
+    if (!cartEl) return;
+    const subTotal = store.state.cart.reduce((s, c) => s + c.sellPrice * c.qty, 0);
+
+    cartEl.innerHTML = `
+      <div class="card-title">
+        <span>🧾 အရောင်းဘောင်ချာ</span>
+        ${store.state.cart.length > 0 ? `<button id="btn-hold-order" class="btn btn-xs btn-outline">⏸️ ခဏဆိုင်းမည်</button>` : ''}
+      </div>
+      ${store.state.cart.length === 0 ? `<p style="color:#64748b; font-size:12px; padding:10px 0;">ဘယ်ဘက်မှ ကုန်ပစ္စည်းကို နှိပ်၍ ထည့်ပါ။</p>` : ''}
+      ${store.state.cart.map((c) => `
+        <div class="cart-row">
+          <div style="flex:1;">
+            <strong>${c.itemName}</strong> (${c.brandName})<br/>
+            <span style="font-size:11px; color:#64748b;">${formatKs(c.sellPrice)} × ${c.qty} = <strong>${formatKs(c.sellPrice * c.qty)}</strong></span>
+          </div>
+          <div class="qty-ctrl">
+            <button class="qty-btn" data-m="${c.invId}">-</button>
+            <strong>${c.qty}</strong>
+            <button class="qty-btn" data-p="${c.invId}">+</button>
+          </div>
+        </div>
+      `).join('')}
+
+      <div class="form-grid" style="margin-top:10px;">
+        <div class="field"><label>ငွေပေးချေမှု</label><select id="p-pay"><option value="Cash">💵 လက်ငင်း (Cash)</option><option value="KBZPay">📱 KBZPay / Wave</option><option value="Credit">📒 အကြွေး (Credit)</option></select></div>
+        <div class="field"><label>လျှော့ဈေး (Discount Ks)</label><input id="p-disc" type="number" value="0" /></div>
+        <div class="field"><label>ဝယ်သူပေးငွေ (Ks)</label><input id="p-recv" type="number" placeholder="ပေးငွေရိုက်ပါ" /></div>
+        <div class="field"><label>ဝယ်သူအမည်</label><input id="p-cust" placeholder="လက်ငင်းဝယ်သူ" /></div>
+      </div>
+
+      <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:8px;">
+        <button class="btn btn-xs btn-outline" data-qcash="1000">1,000</button>
+        <button class="btn btn-xs btn-outline" data-qcash="5000">5,000</button>
+        <button class="btn btn-xs btn-outline" data-qcash="10000">10,000</button>
+        <button class="btn btn-xs btn-outline" data-qcash="20000">20,000</button>
+      </div>
+
+      <div style="background:#f8fafc; padding:10px; border-radius:10px; margin:10px 0; font-size:14px;">
+        <div style="display:flex; justify-content:space-between; font-weight:800; font-size:17px;"><span>ကျသင့်ငွေ:</span><span id="lbl-grand-total" style="color:#0f766e;">${formatKs(subTotal)}</span></div>
+        <div style="display:flex; justify-content:space-between; color:#d97706; font-weight:700; margin-top:4px;"><span>ပြန်အမ်းငွေ (Change):</span><span id="lbl-change">0 Ks</span></div>
+      </div>
+      <button id="p-save" class="btn btn-primary btn-block" style="padding:13px; font-size:14px;">✅ အရောင်းအတည်ပြုမည် &amp; ဘောင်ချာထုတ်မည်</button>
+    `;
+
+    const calcChange = () => {
+      const disc = Number(document.getElementById('p-disc')?.value || 0);
+      const recv = Number(document.getElementById('p-recv')?.value || 0);
+      const grand = Math.max(0, subTotal - disc);
+      document.getElementById('lbl-grand-total').textContent = formatKs(grand);
+      document.getElementById('lbl-change').textContent = recv > 0 ? formatKs(Math.max(0, recv - grand)) : '0 Ks';
+    };
+    document.getElementById('p-disc').oninput = calcChange;
+    document.getElementById('p-recv').oninput = calcChange;
+
+    cartEl.querySelectorAll('[data-qcash]').forEach((btn) => btn.onclick = () => {
+      document.getElementById('p-recv').value = btn.dataset.qcash;
+      calcChange();
+    });
+
+    cartEl.querySelectorAll('[data-m]').forEach((b) => b.onclick = () => {
+      const c = store.state.cart.find((x) => x.invId === b.dataset.m);
+      if (c) { c.qty -= 1; if (c.qty <= 0) store.state.cart = store.state.cart.filter((x) => x.invId !== c.invId); }
+      updateCartPanelOnly();
+    });
+    cartEl.querySelectorAll('[data-p]').forEach((b) => b.onclick = () => {
+      const c = store.state.cart.find((x) => x.invId === b.dataset.p);
+      if (c) c.qty += 1;
+      updateCartPanelOnly();
+    });
+    if (document.getElementById('btn-hold-order')) {
+      document.getElementById('btn-hold-order').onclick = () => {
+        store.state.heldOrders.push({ id: uid('hold'), time: new Date().toTimeString().slice(0, 5), items: [...store.state.cart] });
+        store.state.cart = [];
+        store.save();
+        toast('အရောင်းစာရင်း ခဏဆိုင်းထားလိုက်ပါပြီ');
+      };
+    }
+    document.getElementById('p-save').onclick = async () => {
+      if (store.state.cart.length === 0) return toast('ကုန်ပစ္စည်း ရွေးပါ');
+      const pay = document.getElementById('p-pay').value;
+      const disc = Number(document.getElementById('p-disc').value || 0);
+      const recv = Number(document.getElementById('p-recv').value || 0);
+      const cust = document.getElementById('p-cust').value.trim() || (pay === 'Credit' ? 'အကြွေးဝယ်သူ' : 'လက်ငင်းဝယ်သူ');
+      const grandTotal = Math.max(0, subTotal - disc);
+      const cost = store.state.cart.reduce((s, c) => s + c.costPrice * c.qty, 0);
+
+      for (const c of store.state.cart) {
+        const inv = store.state.inventory.find((i) => i.id === c.invId);
+        if (inv) await store.put('inventory', inv.id, { ...inv, qty: Math.max(0, Number(inv.qty) - c.qty) });
+      }
+      const brIdx = store.getBranches().findIndex((b) => b.branchId === store.activeBranch) + 1;
+      const vNo = voucherNoFor(brIdx || 1);
+      const saleObj = {
+        branchId: store.activeBranch, voucherNo: vNo, date: todayISO(), time: new Date().toTimeString().slice(0, 5),
+        items: [...store.state.cart], subTotal, discount: disc, totalAmount: grandTotal, receivedAmount: recv,
+        totalCost: cost, profit: grandTotal - cost, paymentMethod: pay, customerName: cust
+      };
+      await store.put('sales', uid('sale'), saleObj);
+      if (pay === 'Credit') {
+        await store.put('receivables', uid('recv'), { branchId: store.activeBranch, voucherNo: vNo, date: todayISO(), customerName: cust, totalCredit: grandTotal, balance: grandTotal });
+      }
+      store.state.cart = [];
+      store.save();
+      openReceiptModal(saleObj);
+    };
+  }
+
+  // Search input updates ONLY the product grid so the keyboard NEVER disappears!
+  document.getElementById('q-prod').addEventListener('input', (e) => {
+    qProd = e.target.value;
+    updateProductGridOnly();
+  });
+
+  document.getElementById('pos-cat-bar').querySelectorAll('[data-cat]').forEach((btn) => {
+    btn.onclick = () => {
+      selectedCat = btn.dataset.cat;
+      document.getElementById('pos-cat-bar').querySelectorAll('[data-cat]').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      updateProductGridOnly();
+    };
+  });
+
+  if (document.getElementById('btn-resume-hold')) {
+    document.getElementById('btn-resume-hold').onclick = () => {
+      const last = store.state.heldOrders.pop();
+      if (last) { store.state.cart = last.items; store.save(); toast('ဆိုင်းထားသော စာရင်း ပြန်ဖွင့်ပြီးပါပြီ'); }
+    };
+  }
+
+  el.querySelectorAll('[data-print-sale]').forEach((btn) => btn.onclick = () => {
+    const s = store.state.sales.find((x) => x.id === btn.dataset.printSale);
+    if (s) openReceiptModal(s);
+  });
+
+  el.querySelectorAll('[data-del-sale]').forEach((btn) => btn.onclick = () => {
+    const s = store.state.sales.find((x) => x.id === btn.dataset.delSale);
+    if (!s) return;
+    requireOwnerPassword(`ဘောင်ချာ (${s.voucherNo}) ဖျက်သိမ်းခြင်း`, async () => {
+      for (const it of (s.items || [])) {
+        const inv = store.state.inventory.find((x) => x.id === it.invId);
+        if (inv) await store.put('inventory', inv.id, { ...inv, qty: Number(inv.qty || 0) + Number(it.qty || 0) });
+      }
+      await store.remove('sales', s.id);
+      toast('ဘောင်ချာ ဖျက်ပြီး လက်ကျန်ပြန်ပေါင်းပေးပြီးပါပြီ');
+    });
+  });
+
+  updateProductGridOnly();
+  updateCartPanelOnly();
+}
+
+// ============================================================================
+// Tab 2: Grocery Items, Brands, 1-Click 36-Item Preset, Split & Purchases
+// ============================================================================
+function renderInv(el) {
+  const isOwnerMode = uiRoleMode === 'owner';
+  const bId = store.activeBranch === 'all_shops' ? (store.getBranches()[0]?.branchId || 'shop_1') : store.activeBranch;
+  const list = store.state.inventory.filter((i) => store.activeBranch === 'all_shops' ? true : i.branchId === store.activeBranch);
+  const purList = store.state.purchases.filter((p) => store.activeBranch === 'all_shops' ? true : p.branchId === store.activeBranch);
+
+  el.innerHTML = `
+    <div class="card">
+      <div class="card-title">
+        <span>📦 ကုန်ပစ္စည်းနှင့် တံဆိပ် အသစ်ထည့်ရန် (${store.getBranchName(bId)})</span>
+        <button id="btn-bulk-preset" class="btn btn-gold btn-sm">⚡ ကုန်စုံဆိုင်ပစ္စည်းအစုံ (၃၆ မျိုး) တစ်ချက်နှိပ်ထည့်မည်</button>
+      </div>
+      <div class="form-grid">
+        <div class="field">
+          <label>ကုန်ပစ္စည်းအုပ်စု (Category)</label>
+          <select id="i-cat">${GROCERY_CATEGORIES.map((c) => `<option value="${c}">${c}</option>`).join('')}</select>
+        </div>
+        <div class="field">
+          <label>ကုန်ပစ္စည်းအမည် (စိတ်ကြိုက်ရိုက်ထည့်ပါ)</label>
+          <input id="i-name" placeholder="ဥပမာ - မုန့်၊ ဖျော်ရည်၊ ခေါက်ဆွဲ၊ ဆီ၊ ဗလာစာအုပ်..." />
+        </div>
+        <div class="field">
+          <label>တံဆိပ် (ရွေးရန် သို့မဟုတ် အသစ်ရိုက်ထည့်ရန်)</label>
+          <input id="i-brand" list="g-brand-list" placeholder="Yum Yum / Goody / ရွှေအိုး..." />
+          <datalist id="g-brand-list">${store.state.customBrands.map((b) => `<option value="${b}">`).join('')}</datalist>
+        </div>
+        <div class="field"><label>ယူနစ် (၁ ဖာ / ၁ ပိဿာ မှ ၁ ထုပ် / ၁၀ ကျပ်သား)</label><select id="i-unit">${GROCERY_UNITS.map((u) => `<option value="${u}">${u}</option>`).join('')}</select></div>
+        <div class="field"><label>အရင်းဈေး (Cost Ks)</label><input id="i-cost" type="number" placeholder="400" /></div>
+        <div class="field"><label>ရောင်းဈေး (Sell Ks)</label><input id="i-sell" type="number" placeholder="500" /></div>
+        <div class="field"><label>အဝင် / လက်ကျန် အရေအတွက်</label><input id="i-qty" type="number" value="20" /></div>
+        <div class="field"><label>သက်တမ်းကုန်ရက် (ရှိလျှင်)</label><input id="i-exp" type="date" /></div>
+      </div>
+      <button id="i-add" class="btn btn-primary" style="margin-top:10px;">➕ ကုန်ပစ္စည်း &amp; အဝင်စာရင်း သိမ်းမည်</button>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>📋 လက်ကျန်ပစ္စည်းစာရင်း (${list.length} မျိုး)</span>
+        ${list.length > 0 ? `<button id="i-clear-all" class="btn btn-xs btn-danger">🗑️ စာရင်းအားလုံးဖျက်မည်</button>` : ''}
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>ဆိုင်</th><th>အုပ်စု</th><th>ကုန်ပစ္စည်းအမည်</th><th>တံဆိပ်</th><th>ယူနစ်</th>${isOwnerMode ? `<th class="num">အရင်း</th>` : ''}<th class="num">ရောင်းဈေး</th><th class="num">လက်ကျန်</th><th>လုပ်ဆောင်ချက်</th></tr></thead>
+        <tbody>
+          ${list.map((i) => {
+            const isSplittable = i.unit.includes('ဖာ') || i.unit.includes('ဒါဇင်') || i.unit.includes('စည်း') || i.unit.includes('၁ ပိဿာ');
+            const isExpSoon = i.expiryDate && i.expiryDate <= todayISO();
+            return `<tr>
+              <td>${store.getBranchName(i.branchId)}</td>
+              <td>${i.category || ''}</td>
+              <td><strong>${i.itemName}</strong> ${isExpSoon ? `<span class="badge badge-expired">သက်တမ်းကုန်</span>` : ''}</td>
+              <td><span class="prod-brand">${i.brandName}</span></td>
+              <td>${i.unit.split(' (')[0]}</td>
+              ${isOwnerMode ? `<td class="num">${formatKs(i.costPrice)}</td>` : ''}
+              <td class="num"><strong>${formatKs(i.sellPrice)}</strong></td>
+              <td class="num"><strong style="color:${Number(i.qty) <= 5 ? '#dc2626' : '#0f766e'};">${i.qty}</strong></td>
+              <td style="display:flex; gap:5px;">
+                ${isSplittable && Number(i.qty) > 0 ? `<button class="btn btn-xs btn-gold" data-split-inv="${i.id}">📦 ခွဲရောင်း</button>` : ''}
+                <button class="btn btn-xs btn-outline" data-edit-inv="${i.id}">ပြင်မည်</button>
+                <button class="btn btn-xs btn-danger" data-del-inv="${i.id}">ဖျက်မည်</button>
+              </td>
+            </tr>`;
+          }).join('')}
+        </tbody>
+      </table></div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">📥 အဝင်စာရင်း မှတ်တမ်းများ (ပြင်/ဖျက်ရန် Owner Password လိုသည်)</div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>ရက်စွဲ</th><th>ဆိုင်</th><th>ကုန်ပစ္စည်းအမည်</th><th>တံဆိပ်</th><th>ယူနစ်</th><th class="num">အရေအတွက်</th>${isOwnerMode ? `<th class="num">အရင်းတန်ဖိုး</th>` : ''}<th>လုပ်ဆောင်ချက်</th></tr></thead>
+        <tbody>
+          ${purList.map((p) => `<tr>
+            <td>${p.date}</td>
+            <td>${store.getBranchName(p.branchId)}</td>
+            <td><strong>${p.itemName}</strong></td>
+            <td>${p.brandName}</td>
+            <td>${p.unit.split(' (')[0]}</td>
+            <td class="num"><strong>${p.qty}</strong></td>
+            ${isOwnerMode ? `<td class="num">${formatKs(p.totalCost)}</td>` : ''}
+            <td style="display:flex; gap:5px;">
+              <button class="btn btn-xs btn-outline" data-edit-pur="${p.id}">ပြင်မည်</button>
+              <button class="btn btn-xs btn-danger" data-del-pur="${p.id}">ဖျက်မည်</button>
+            </td>
+          </tr>`).join('')}
+        </tbody>
+      </table></div>
+    </div>
+  `;
+
+  document.getElementById('btn-bulk-preset').onclick = async () => {
+    for (let i = 0; i < FULL_GROCERY_PRESET.length; i++) {
+      await store.put('inventory', `${store.tenantId}_${bId}_gpreset_${i}`, { branchId: bId, expiryDate: '', ...FULL_GROCERY_PRESET[i] });
+    }
+    toast('မြန်မာ့ကုန်စုံဆိုင်ပစ္စည်းအစုံ (၃၆ မျိုး) ထည့်သွင်းပြီးပါပြီ');
+  };
+
+  document.getElementById('i-add').onclick = async () => {
+    const cat = document.getElementById('i-cat').value;
+    const rn = document.getElementById('i-name').value.trim();
+    const bn = document.getElementById('i-brand').value.trim() || 'ရိုးရိုးတံဆိပ်';
+    const unit = document.getElementById('i-unit').value;
+    const cost = Number(document.getElementById('i-cost').value || 0);
+    const sell = Number(document.getElementById('i-sell').value || 0);
+    const qty = Number(document.getElementById('i-qty').value || 0);
+    const exp = document.getElementById('i-exp').value || '';
+    if (!rn) return toast('ကုန်ပစ္စည်းအမည် ထည့်ပါ');
+
+    if (!store.state.customBrands.includes(bn)) store.state.customBrands.unshift(bn);
+
+    const existing = store.state.inventory.find((x) => x.branchId === bId && x.itemName === rn && x.brandName === bn && x.unit === unit);
+    if (existing) {
+      await store.put('inventory', existing.id, { ...existing, category: cat, costPrice: cost || existing.costPrice, sellPrice: sell || existing.sellPrice, expiryDate: exp || existing.expiryDate, qty: Number(existing.qty || 0) + qty });
+    } else {
+      await store.put('inventory', uid('prod'), { branchId: bId, category: cat, itemName: rn, brandName: bn, unit, costPrice: cost, sellPrice: sell, expiryDate: exp, qty });
+    }
+    if (qty > 0) {
+      await store.put('purchases', uid('pur'), { branchId: bId, date: todayISO(), itemName: rn, brandName: bn, unit, qty, costPrice: cost, totalCost: qty * cost });
+    }
+    toast('ကုန်ပစ္စည်းနှင့် အဝင်စာရင်း သိမ်းပြီးပါပြီ');
+  };
+
+  el.querySelectorAll('[data-split-inv]').forEach((btn) => btn.onclick = () => {
+    const it = store.state.inventory.find((x) => x.id === btn.dataset.splitInv);
+    if (it) openPackSplitModal(it);
+  });
+
+  el.querySelectorAll('[data-edit-inv]').forEach((btn) => btn.onclick = () => {
+    const it = store.state.inventory.find((x) => x.id === btn.dataset.editInv);
+    if (!it) return;
+    requireOwnerPassword(`(${it.itemName}) ပြင်ဆင်ခြင်း`, () => {
+      const newSell = prompt(`ရောင်းဈေး အသစ် (${it.itemName}):`, it.sellPrice);
+      if (newSell === null) return;
+      const newCost = prompt(`အရင်းဈေး အသစ် (${it.itemName}):`, it.costPrice);
+      if (newCost === null) return;
+      const newQty = prompt(`လက်ကျန်အရေအတွက် အသစ် (${it.itemName}):`, it.qty);
+      if (newQty === null) return;
+      store.put('inventory', it.id, { ...it, sellPrice: Number(newSell), costPrice: Number(newCost), qty: Number(newQty) });
+      toast('ကုန်ပစ္စည်းစာရင်း ပြင်ဆင်ပြီးပါပြီ');
+    });
+  });
+
+  el.querySelectorAll('[data-del-inv]').forEach((btn) => btn.onclick = () => {
+    const it = store.state.inventory.find((x) => x.id === btn.dataset.delInv);
+    if (!it) return;
+    requireOwnerPassword(`(${it.itemName}) ဖျက်သိမ်းခြင်း`, async () => {
+      await store.remove('inventory', it.id);
+      toast('ကုန်ပစ္စည်း ဖျက်ပြီးပါပြီ');
+    });
+  });
+
+  if (document.getElementById('i-clear-all')) {
+    document.getElementById('i-clear-all').onclick = () => {
+      requireOwnerPassword('ကုန်ပစ္စည်းစာရင်းအားလုံး ဖျက်သိမ်းခြင်း', async () => {
+        for (const item of [...list]) await store.remove('inventory', item.id);
+        toast('ကုန်ပစ္စည်းစာရင်းအားလုံး ဖျက်ပြီးပါပြီ');
+      });
+    };
+  }
+
+  el.querySelectorAll('[data-edit-pur]').forEach((btn) => btn.onclick = () => {
+    const p = store.state.purchases.find((x) => x.id === btn.dataset.editPur);
+    if (!p) return;
+    requireOwnerPassword(`အဝင်စာရင်း (${p.itemName}) ပြင်ဆင်ခြင်း`, async () => {
+      const val = prompt(`အဝင်အရေအတွက် အသစ် (${p.itemName}):`, p.qty);
+      if (val === null) return;
+      const newQty = Number(val);
+      const diff = newQty - Number(p.qty || 0);
+      const inv = store.state.inventory.find((x) => x.branchId === p.branchId && x.itemName === p.itemName && x.brandName === p.brandName && x.unit === p.unit);
+      if (inv) await store.put('inventory', inv.id, { ...inv, qty: Math.max(0, Number(inv.qty || 0) + diff) });
+      await store.put('purchases', p.id, { ...p, qty: newQty, totalCost: newQty * Number(p.costPrice || 0) });
+      toast('အဝင်စာရင်း ပြင်ဆင်ပြီးပါပြီ');
+    });
+  });
+
+  el.querySelectorAll('[data-del-pur]').forEach((btn) => btn.onclick = () => {
+    const p = store.state.purchases.find((x) => x.id === btn.dataset.delPur);
+    if (!p) return;
+    requireOwnerPassword(`အဝင်စာရင်း (${p.itemName}) ဖျက်သိမ်းခြင်း`, async () => {
+      const inv = store.state.inventory.find((x) => x.branchId === p.branchId && x.itemName === p.itemName && x.brandName === p.brandName && x.unit === p.unit);
+      if (inv) await store.put('inventory', inv.id, { ...inv, qty: Math.max(0, Number(inv.qty || 0) - Number(p.qty || 0)) });
+      await store.remove('purchases', p.id);
+      toast('အဝင်စာရင်း ဖျက်ပြီး လက်ကျန်နုတ်ပြီးပါပြီ');
+    });
+  });
+}
+
+function renderTrf(el) {
+  const branches = store.getBranches();
+  const map = new Map();
+  store.state.inventory.forEach((i) => map.set(`${i.itemName}|${i.brandName}|${i.unit}`, `${i.itemName} (${i.brandName}) - ${i.unit.split(' (')[0]}`));
+  el.innerHTML = `
+    <div class="card">
+      <div class="card-title">🚚 ဆိုင်ခွဲအချင်းချင်း ကုန်ပစ္စည်း လွှဲပြောင်းခြင်း</div>
+      <div class="form-grid">
+        <div class="field"><label>ပေးပို့ဆိုင်</label><select id="tf-from">${branches.map((b) => `<option value="${b.branchId}">${b.name}</option>`).join('')}</select></div>
+        <div class="field"><label>လက်ခံဆိုင်</label><select id="tf-to">${branches.slice().reverse().map((b) => `<option value="${b.branchId}">${b.name}</option>`).join('')}</select></div>
+        <div class="field"><label>ကုန်ပစ္စည်း</label><select id="tf-prod">${Array.from(map.entries()).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></div>
+        <div class="field"><label>အရေအတွက်</label><input id="tf-qty" type="number" value="5" /></div>
+      </div>
+      <button id="tf-go" class="btn btn-primary" style="margin-top:10px;">လွှဲပြောင်းမည်</button>
+    </div>
+    <div class="card">
+      <div class="card-title">📜 လွှဲပြောင်းမှု မှတ်တမ်းများ</div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>ရက်စွဲ</th><th>ပေးပို့ဆိုင်</th><th>လက်ခံဆိုင်</th><th>ကုန်ပစ္စည်း</th><th class="num">အရေအတွက်</th><th>လုပ်ဆောင်ချက်</th></tr></thead>
+        <tbody>
+          ${store.state.transfers.map((t) => `<tr>
+            <td>${t.date}</td><td>${store.getBranchName(t.fromBranchId)}</td><td>${store.getBranchName(t.toBranchId)}</td>
+            <td><strong>${t.itemName}</strong> (${t.brandName})</td><td class="num"><strong>${t.qty}</strong></td>
+            <td><button class="btn btn-xs btn-danger" data-del-trf="${t.id}">ဖျက်မည်</button></td>
+          </tr>`).join('')}
+        </tbody>
+      </table></div>
+    </div>`;
+  document.getElementById('tf-go').onclick = async () => {
+    const f = document.getElementById('tf-from').value, t = document.getElementById('tf-to').value, k = document.getElementById('tf-prod').value, q = Number(document.getElementById('tf-qty').value || 0);
+    if (f === t || q <= 0) return toast('ဆိုင်ခွဲနှင့် အရေအတွက် မှန်ကန်စွာရွေးပါ');
+    const src = store.state.inventory.find((i) => i.branchId === f && `${i.itemName}|${i.brandName}|${i.unit}` === k);
+    if (!src || Number(src.qty) < q) return toast('ပေးပို့မည့်ဆိုင်တွင် လက်ကျန်မလောက်ပါ');
+    await store.put('inventory', src.id, { ...src, qty: Number(src.qty) - q });
+    const dst = store.state.inventory.find((i) => i.branchId === t && `${i.itemName}|${i.brandName}|${i.unit}` === k);
+    if (dst) await store.put('inventory', dst.id, { ...dst, qty: Number(dst.qty) + q });
+    else await store.put('inventory', uid('prod'), { branchId: t, category: src.category || 'အထွေထွေကုန်စုံ', itemName: src.itemName, brandName: src.brandName, unit: src.unit, costPrice: src.costPrice, sellPrice: src.sellPrice, qty: q });
+    await store.put('transfers', uid('trf'), { fromBranchId: f, toBranchId: t, itemName: src.itemName, brandName: src.brandName, unit: src.unit, qty: q, date: todayISO() });
+    toast('ဆိုင်ခွဲ Stock လွှဲပြောင်းပြီးပါပြီ');
+  };
+  el.querySelectorAll('[data-del-trf]').forEach((btn) => btn.onclick = () => {
+    requireOwnerPassword('လွှဲပြောင်းမှုမှတ်တမ်း ဖျက်သိမ်းခြင်း', async () => {
+      await store.remove('transfers', btn.dataset.delTrf);
+      toast('မှတ်တမ်း ဖျက်ပြီးပါပြီ');
+    });
+  });
+}
+
+function renderFin(el) {
+  const bId = store.activeBranch === 'all_shops' ? (store.getBranches()[0]?.branchId || 'shop_1') : store.activeBranch;
+  const recvs = store.state.receivables.filter((r) => (store.activeBranch === 'all_shops' ? true : r.branchId === store.activeBranch) && Number(r.balance) > 0);
+  const exps = store.state.expenses.filter((e) => store.activeBranch === 'all_shops' ? true : e.branchId === store.activeBranch);
+  el.innerHTML = `
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-title">💸 အထွေထွေအသုံးစရိတ် (${store.getBranchName(bId)})</div>
+        <div class="form-grid">
+          <div class="field"><label>ခေါင်းစဉ်</label><select id="e-cat">${EXPENSE_CATEGORIES.map((c) => `<option value="${c}">${c}</option>`).join('')}</select></div>
+          <div class="field"><label>ပမာဏ (Ks)</label><input id="e-amt" type="number" placeholder="10000" /></div>
+        </div>
+        <button id="e-add" class="btn btn-primary" style="margin-top:10px;">သိမ်းမည်</button>
+        <div class="table-wrap" style="margin-top:14px;"><table>
+          <thead><tr><th>ရက်စွဲ</th><th>ခေါင်းစဉ်</th><th class="num">ပမာဏ</th><th>ပြင်/ဖျက်</th></tr></thead>
+          <tbody>
+            ${exps.slice(0, 15).map((e) => `<tr>
+              <td>${e.date}</td><td>${e.category}</td><td class="num"><strong>${formatKs(e.amount)}</strong></td>
+              <td style="display:flex; gap:5px;">
+                <button class="btn btn-xs btn-outline" data-edit-exp="${e.id}">ပြင်မည်</button>
+                <button class="btn btn-xs btn-danger" data-del-exp="${e.id}">ဖျက်မည်</button>
+              </td>
+            </tr>`).join('')}
+          </tbody>
+        </table></div>
+      </div>
+      <div class="card">
+        <div class="card-title">📒 အကြွေးရရန်ကျန် စာရင်း</div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>ဝယ်သူ</th><th class="num">ကျန်ငွေ</th><th>အကြွေးဆပ်ရန်</th></tr></thead>
+          <tbody>
+            ${recvs.map((r) => `<tr>
+              <td><strong>${r.customerName}</strong></td><td class="num" style="color:#dc2626;"><strong>${formatKs(r.balance)}</strong></td>
+              <td style="display:flex; gap:5px;">
+                <button class="btn btn-xs btn-outline" data-part-pay="${r.id}">ခွဲဆပ်မည်</button>
+                <button class="btn btn-xs btn-primary" data-pay="${r.id}">အပြေဆပ်မည်</button>
+              </td>
+            </tr>`).join('')}
+          </tbody>
+        </table></div>
+      </div>
+    </div>`;
+  document.getElementById('e-add').onclick = async () => {
+    const a = Number(document.getElementById('e-amt').value || 0); if (a <= 0) return toast('ပမာဏ ထည့်ပါ');
+    await store.put('expenses', uid('exp'), { branchId: bId, date: todayISO(), category: document.getElementById('e-cat').value, amount: a });
+    toast('အသုံးစရိတ် သိမ်းပြီးပါပြီ');
+  };
+  el.querySelectorAll('[data-edit-exp]').forEach((btn) => btn.onclick = () => {
+    const ex = store.state.expenses.find((x) => x.id === btn.dataset.editExp);
+    if (!ex) return;
+    requireOwnerPassword('အသုံးစရိတ် ပြင်ဆင်ခြင်း', async () => {
+      const val = prompt('ပမာဏ အသစ် (Ks):', ex.amount);
+      if (val !== null) { await store.put('expenses', ex.id, { ...ex, amount: Number(val) }); toast('ပြင်ဆင်ပြီးပါပြီ'); }
+    });
+  });
+  el.querySelectorAll('[data-del-exp]').forEach((btn) => btn.onclick = () => {
+    requireOwnerPassword('အသုံးစရိတ် ဖျက်သိမ်းခြင်း', async () => {
+      await store.remove('expenses', btn.dataset.delExp);
+      toast('ဖျက်ပြီးပါပြီ');
+    });
+  });
+  el.querySelectorAll('[data-part-pay]').forEach((b) => b.onclick = async () => {
+    const r = store.state.receivables.find((x) => x.id === b.dataset.partPay);
+    if (!r) return;
+    const payVal = Number(prompt(`ယခုဆပ်မည့် ငွေပမာဏ (${r.balance} Ks):`, r.balance) || 0);
+    if (payVal > 0) { await store.put('receivables', r.id, { ...r, balance: Math.max(0, Number(r.balance) - payVal) }); toast('လက်ခံသိမ်းဆည်းပြီးပါပြီ'); }
+  });
+  el.querySelectorAll('[data-pay]').forEach((b) => b.onclick = async () => {
+    const r = store.state.receivables.find((x) => x.id === b.dataset.pay);
+    if (r) { await store.put('receivables', r.id, { ...r, balance: 0 }); toast('အကြွေးအပြေဆပ်ပြီးပါပြီ'); }
+  });
+}
+
+function renderRep(el) {
+  const branches = store.getBranches();
+  const s = store.getSummary(rStart, rEnd);
+  el.innerHTML = `
+    <div class="card">
+      <div class="card-title"><span>📊 ဆိုင်ခွဲများ အားလုံး ပေါင်းချုပ်စာရင်း (${branches.length} ဆိုင်)</span><button id="r-ex" class="btn btn-gold btn-sm">📥 Excel ထုတ်မည်</button></div>
+      <div class="form-grid" style="margin-bottom:12px;">
+        <div class="field"><label>စတင်ရက်</label><input id="rs" type="date" value="${rStart}" /></div>
+        <div class="field"><label>ပြီးဆုံးရက်</label><input id="re" type="date" value="${rEnd}" /></div>
+        <div class="field" style="display:flex; align-items:flex-end;"><button id="rf" class="btn btn-primary btn-block">စာရင်းစစ်မည်</button></div>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>စာရင်းခေါင်းစဉ်</th>${branches.map((b) => `<th class="num">${b.name}</th>`).join('')}<th class="num" style="background:#fffbeb;">ပေါင်းချုပ်</th></tr></thead>
+        <tbody>
+          <tr><td><strong>ရောင်းရငွေ (Sales)</strong></td>${branches.map((b) => `<td class="num">${formatKs(s[b.branchId]?.sales)}</td>`).join('')}<td class="num" style="background:#fffbeb;"><strong>${formatKs(s.all_shops.sales)}</strong></td></tr>
+          <tr><td><strong>အရင်း (COGS)</strong></td>${branches.map((b) => `<td class="num">${formatKs(s[b.branchId]?.cogs)}</td>`).join('')}<td class="num" style="background:#fffbeb;">${formatKs(s.all_shops.cogs)}</td></tr>
+          <tr><td><strong>အသုံးစရိတ် (Expenses)</strong></td>${branches.map((b) => `<td class="num">${formatKs(s[b.branchId]?.expenses)}</td>`).join('')}<td class="num" style="background:#fffbeb;">${formatKs(s.all_shops.expenses)}</td></tr>
+          <tr><td><strong>အကြွေးကျန် (Receivables)</strong></td>${branches.map((b) => `<td class="num">${formatKs(s[b.branchId]?.receivables)}</td>`).join('')}<td class="num" style="background:#fffbeb; color:#dc2626;"><strong>${formatKs(s.all_shops.receivables)}</strong></td></tr>
+          <tr><td><strong>လက်ကျန် (Stock Qty)</strong></td>${branches.map((b) => `<td class="num">${s[b.branchId]?.stockQty || 0}</td>`).join('')}<td class="num" style="background:#fffbeb;"><strong>${s.all_shops.stockQty}</strong></td></tr>
+          <tr style="background:#f0fdfa;"><td><strong style="color:#0f766e;">အသားတင်အမြတ်</strong></td>${branches.map((b) => `<td class="num" style="color:#0f766e;"><strong>${formatKs(s[b.branchId]?.netProfit)}</strong></td>`).join('')}<td class="num" style="background:#fef3c7; color:#0f766e;"><strong>${formatKs(s.all_shops.netProfit)}</strong></td></tr>
+        </tbody>
+      </table></div>
+    </div>`;
+  document.getElementById('rf').onclick = () => { rStart = document.getElementById('rs').value; rEnd = document.getElementById('re').value; renderRep(el); };
+  document.getElementById('r-ex').onclick = async () => { await exportExcel(store, rStart, rEnd); toast('Excel ဖိုင် ထုတ်ပြီးပါပြီ'); };
+}
+
+function renderSettings(el) {
+  const branches = store.getBranches();
+  el.innerHTML = `
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-title">🏪 ဆိုင်အရေအတွက် Manual တိုး/ပြင်/ဖျက်ရန် (လက်ရှိ ${branches.length} ဆိုင်)</div>
+        <div class="form-grid" style="margin-bottom:10px;">
+          <div class="field"><label>ဆိုင်ခွဲအသစ် အမည်</label><input id="new-br-name" placeholder="ဥပမာ - ဆိုင်(၄) သို့မဟုတ် မီနီမတ်" /></div>
+          <div class="field"><label>လိပ်စာ / ဖုန်း</label><input id="new-br-addr" placeholder="လိပ်စာနှင့် ဖုန်းနံပါတ်" /></div>
+        </div>
+        <button id="btn-add-branch" class="btn btn-primary">➕ ဆိုင်ခွဲအသစ် ထည့်သွင်းမည်</button>
+        <div class="table-wrap" style="margin-top:12px;"><table>
+          <thead><tr><th>ဆိုင်အမည်</th><th>လိပ်စာ/ဖုန်း</th><th>ပြင်/ဖျက်</th></tr></thead>
+          <tbody>
+            ${branches.map((b) => `<tr>
+              <td><strong>${b.name}</strong></td><td>${b.address || ''} ${b.phone || ''}</td>
+              <td style="display:flex; gap:5px;">
+                <button class="btn btn-xs btn-outline" data-rename-br="${b.branchId}">အမည်ပြင်</button>
+                ${branches.length > 1 ? `<button class="btn btn-xs btn-danger" data-del-br="${b.branchId}">ဖျက်မည်</button>` : ''}
+              </td>
+            </tr>`).join('')}
+          </tbody>
+        </table></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">🔐 Owner စိတ်တိုင်းကျ စကားဝှက် (Password) စီမံရန်</div>
+        <p style="font-size:13px; color:#64748b; margin-bottom:12px;">
+          အဝင်အထွက်စာရင်းများ ပြင်ဆင်/ဖျက်သိမ်းခြင်းနှင့် Owner Mode အတွက် ဆိုင်ပိုင်ရှင် စိတ်ကြိုက် စကားဝှက် (Password) ကို အချိန်မရွေး ပြောင်းလဲနိုင်ပါသည်။
+        </p>
+        <button id="btn-open-pw-modal" class="btn btn-gold btn-block" style="padding:13px;">🔐 Owner စကားဝှက် (Password) အသစ်ပြောင်းလဲမည်</button>
+      </div>
+    </div>`;
+
+  document.getElementById('btn-open-pw-modal').onclick = openChangePasswordModal;
+
+  document.getElementById('btn-add-branch').onclick = async () => {
+    const name = document.getElementById('new-br-name').value.trim();
+    if (!name) return toast('ဆိုင်အမည် ထည့်ပါ');
+    const bId = `shop_${Date.now().toString().slice(-5)}`;
+    await store.put('branches', `${store.tenantId}_${bId}`, { branchId: bId, order: branches.length + 1, name, address: document.getElementById('new-br-addr').value.trim(), phone: '' });
+    toast(`"${name}" ဆိုင်ခွဲအသစ် ထည့်သွင်းပြီးပါပြီ`);
+  };
+
+  el.querySelectorAll('[data-rename-br]').forEach((btn) => btn.onclick = () => {
+    const b = branches.find((x) => x.branchId === btn.dataset.renameBr);
+    if (!b) return;
+    const newName = prompt('ဆိုင်အမည် အသစ်ရိုက်ပါ:', b.name);
+    if (!newName) return;
+    const newAddr = prompt('လိပ်စာ / ဖုန်းနံပါတ်:', b.address || '');
+    store.put('branches', b.id || `${store.tenantId}_${b.branchId}`, { ...b, name: newName.trim(), address: (newAddr || '').trim() });
+    toast('ဆိုင်အချက်အလက် ပြင်ဆင်ပြီးပါပြီ');
+  });
+
+  el.querySelectorAll('[data-del-br]').forEach((btn) => btn.onclick = () => {
+    const b = branches.find((x) => x.branchId === btn.dataset.delBr);
+    if (!b) return;
+    requireOwnerPassword(`"${b.name}" ဆိုင်ခွဲ ဖျက်သိမ်းခြင်း`, async () => {
+      await store.remove('branches', b.id || `${store.tenantId}_${b.branchId}`);
+      toast(`"${b.name}" ကို ဖျက်ပြီးပါပြီ`);
+    });
+  });
+}
+
+(async () => {
+  const saved = localStorage.getItem(SESSION_KEY);
+  if (saved) {
+    await startSession(await resolveProfile(JSON.parse(saved)));
+  } else if (auth) {
+    onAuthStateChanged(auth, async (u) => {
+      if (u && !profile) await startSession(await resolveProfile(u));
+      else if (!u) render();
+    });
+  } else {
+    render();
+  }
+})();
