@@ -1,0 +1,152 @@
+name: Build Simple Grocery POS APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Accept Preinstalled Android SDK Licenses
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+
+      - name: Cache Permanent Android Signing Keystore
+        uses: actions/cache@v4
+        with:
+          path: release-key.jks
+          key: simplepos-permanent-keystore-v1
+
+      - name: Create Config Files
+        env:
+          SECRET_WEB_CLIENT_ID: ${{ secrets.VITE_GOOGLE_WEB_CLIENT_ID }}
+        run: |
+          AUTO_WEB_ID=$(node -e '
+            const fs = require("fs");
+            if (fs.existsSync("google-services.json")) {
+              try {
+                const gs = JSON.parse(fs.readFileSync("google-services.json", "utf8"));
+                const clients = (gs.client || []).flatMap(c => c.oauth_client || []);
+                const web = clients.find(o => o.client_type === 3);
+                if (web && web.client_id) process.stdout.write(web.client_id);
+              } catch (e) {}
+            }
+          ')
+
+          if [ -n "$AUTO_WEB_ID" ]; then
+            CLIENT_ID="$AUTO_WEB_ID"
+          elif [ -n "$SECRET_WEB_CLIENT_ID" ]; then
+            CLIENT_ID="$SECRET_WEB_CLIENT_ID"
+          else
+            CLIENT_ID="1234567890-placeholder.apps.googleusercontent.com"
+          fi
+
+          echo "CLIENT_ID=$CLIENT_ID" >> $GITHUB_ENV
+
+          cat << ENVEOF > .env
+          VITE_FIREBASE_API_KEY=${{ secrets.VITE_FIREBASE_API_KEY }}
+          VITE_FIREBASE_AUTH_DOMAIN=${{ secrets.VITE_FIREBASE_AUTH_DOMAIN }}
+          VITE_FIREBASE_PROJECT_ID=${{ secrets.VITE_FIREBASE_PROJECT_ID }}
+          VITE_FIREBASE_STORAGE_BUCKET=${{ secrets.VITE_FIREBASE_STORAGE_BUCKET }}
+          VITE_FIREBASE_MESSAGING_SENDER_ID=${{ secrets.VITE_FIREBASE_MESSAGING_SENDER_ID }}
+          VITE_FIREBASE_APP_ID=${{ secrets.VITE_FIREBASE_APP_ID }}
+          VITE_GOOGLE_WEB_CLIENT_ID=${CLIENT_ID}
+          ENVEOF
+
+          cat << CAPEOF > capacitor.config.json
+          {
+            "appId": "com.simplepos.grocery",
+            "appName": "Simple Grocery POS",
+            "webDir": "dist",
+            "plugins": {
+              "GoogleAuth": {
+                "scopes": ["profile", "email"],
+                "serverClientId": "${CLIENT_ID}",
+                "forceCodeForRefreshToken": true
+              }
+            }
+          }
+          CAPEOF
+
+      - name: Install Dependencies & Build Web
+        run: |
+          npm install --no-audit --no-fund --legacy-peer-deps
+          npm run build
+
+      - name: Add Android & Configure Native Resources
+        run: |
+          npx cap add android
+          sed -i "s|</resources>|    <string name=\"server_client_id\">${{ env.CLIENT_ID }}</string>\n</resources>|" android/app/src/main/res/values/strings.xml
+          if [ -f "node_modules/@codetrix-studio/capacitor-google-auth/android/build.gradle" ]; then
+            sed -i 's/android {/android {\n    namespace "com.codetrixstudio.capacitor.GoogleAuth"/' node_modules/@codetrix-studio/capacitor-google-auth/android/build.gradle
+          fi
+          if [ -f "google-services.json" ]; then
+            cp google-services.json android/app/google-services.json
+          fi
+          npx cap sync android
+
+      - name: Build & Sign Release APK
+        run: |
+          if [ ! -f "release-key.jks" ]; then
+            keytool -genkeypair -v \
+              -keystore release-key.jks \
+              -alias simplepos \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "SimplePOS@2026" \
+              -keypass "SimplePOS@2026" \
+              -dname "CN=Simple POS, OU=SaaS, O=Simple POS, L=Yangon, ST=Yangon, C=MM"
+          fi
+          cp release-key.jks android/app/release-key.jks
+
+          SHA1_FP=$(keytool -list -v -keystore release-key.jks -alias simplepos -storepass "SimplePOS@2026" | grep -i "SHA1:" | head -n 1 | awk '{print $2}')
+          echo "SHA1_FP=$SHA1_FP" >> $GITHUB_ENV
+
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease
+
+          BUILD_TOOLS_DIR=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)
+          UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [ ! -f "$UNSIGNED_APK" ]; then
+            UNSIGNED_APK="app/build/outputs/apk/release/app-release.apk"
+          fi
+
+          "$BUILD_TOOLS_DIR/zipalign" -v -p 4 "$UNSIGNED_APK" ../SimpleGroceryPOS-aligned.apk
+          "$BUILD_TOOLS_DIR/apksigner" sign \
+            --ks app/release-key.jks \
+            --ks-pass "pass:SimplePOS@2026" \
+            --ks-key-alias "simplepos" \
+            --key-pass "pass:SimplePOS@2026" \
+            --out ../SimpleGroceryPOS-release.apk \
+            ../SimpleGroceryPOS-aligned.apk
+
+      - name: Publish Direct APK Link to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Simple Grocery POS v1.0.${{ github.run_number }}
+          make_latest: true
+          body: |
+            ### 🔑 Firebase SHA-1 Fingerprint:
+            `${{ env.SHA1_FP }}`
+          files: SimpleGroceryPOS-release.apk
