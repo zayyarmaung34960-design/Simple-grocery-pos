@@ -49,6 +49,7 @@ jobs:
         run: |
           node -e '
             const fs = require("fs");
+            const APP_ID = "com.simplepos.grocery";
             let clientId = (process.env.SECRET_WEB_CLIENT_ID || "").trim();
             if (fs.existsSync("google-services.json")) {
               try {
@@ -71,9 +72,12 @@ jobs:
             ];
             fs.writeFileSync(".env", envLines.join("\n") + "\n");
             const capCfg = {
-              appId: "com.simplepos.grocery",
+              appId: APP_ID,
               appName: "Simple Grocery POS",
               webDir: "dist",
+              server: {
+                androidScheme: "https"
+              },
               plugins: {
                 GoogleAuth: {
                   scopes: ["profile", "email"],
@@ -90,16 +94,87 @@ jobs:
           npm install --no-audit --no-fund --legacy-peer-deps
           npm run build
 
-      - name: Add Android & Configure Native Resources
+      - name: Add Android, Scanner/Bluetooth Permissions & App Icon
         run: |
-          npx cap add android
-          sed -i "s|</resources>|    <string name=\"server_client_id\">${{ env.CLIENT_ID }}</string>\n</resources>|" android/app/src/main/res/values/strings.xml
-          if [ -f "node_modules/@codetrix-studio/capacitor-google-auth/android/build.gradle" ]; then
-            sed -i 's/android {/android {\n    namespace "com.codetrixstudio.capacitor.GoogleAuth"/' node_modules/@codetrix-studio/capacitor-google-auth/android/build.gradle
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          if ! grep -q "server_client_id" android/app/src/main/res/values/strings.xml; then
+            sed -i "s|</resources>|    <string name=\"server_client_id\">${{ env.CLIENT_ID }}</string>\n</resources>|" android/app/src/main/res/values/strings.xml
+          fi
+          GOOGLE_GRADLE="node_modules/@codetrix-studio/capacitor-google-auth/android/build.gradle"
+          if [ -f "$GOOGLE_GRADLE" ] && ! grep -q "namespace " "$GOOGLE_GRADLE"; then
+            sed -i 's/android {/android {\n    namespace "com.codetrixstudio.capacitor.GoogleAuth"/' "$GOOGLE_GRADLE"
           fi
           if [ -f "google-services.json" ]; then
             cp google-services.json android/app/google-services.json
           fi
+
+          python3 - << 'PY'
+          import os, zlib, struct
+
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          with open(manifest_path, "r", encoding="utf-8") as f:
+              manifest = f.read()
+
+          entries = [
+              ("android.permission.CAMERA", '<uses-permission android:name="android.permission.CAMERA" />'),
+              ('android.hardware.camera"', '<uses-feature android:name="android.hardware.camera" android:required="false" />'),
+              ("android.hardware.camera.autofocus", '<uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />'),
+              ('android.permission.BLUETOOTH"', '<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />'),
+              ("android.permission.BLUETOOTH_ADMIN", '<uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />'),
+              ("android.permission.ACCESS_FINE_LOCATION", '<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />'),
+              ("android.permission.BLUETOOTH_SCAN", '<uses-permission android:name="android.permission.BLUETOOTH_SCAN" />'),
+              ("android.permission.BLUETOOTH_CONNECT", '<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />'),
+              ("android.permission.VIBRATE", '<uses-permission android:name="android.permission.VIBRATE" />'),
+              ("android.permission.ACCESS_NETWORK_STATE", '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />'),
+          ]
+          missing = [tag for key, tag in entries if key not in manifest]
+          if missing:
+              block = "\n    ".join(missing) + "\n\n    <application"
+              manifest = manifest.replace("<application", block, 1)
+              with open(manifest_path, "w", encoding="utf-8") as f:
+                  f.write(manifest)
+
+          def write_png(path, size):
+              rows = []
+              for y in range(size):
+                  row = bytearray([0])
+                  t = y / size
+                  for x in range(size):
+                      r = int(4 * (1 - t) + 6 * t)
+                      g = int(120 * (1 - t) + 78 * t)
+                      b = int(87 * (1 - t) + 59 * t)
+                      nx, ny = x / size, y / size
+                      cx, cy = nx - 0.5, ny - 0.5
+                      adx, ady = max(abs(cx) - 0.24, 0.0), max(abs(cy) - 0.24, 0.0)
+                      if (adx * adx + ady * ady) <= 0.09 * 0.09:
+                          r, g, b = 255, 255, 255
+                          if 0.30 <= ny <= 0.63 and 0.28 <= nx <= 0.72:
+                              col = int((nx - 0.28) / 0.044)
+                              if col in (0, 2, 3, 5, 7, 9):
+                                  r, g, b = 6, 78, 59
+                          if 0.455 <= ny <= 0.495 and 0.23 <= nx <= 0.77:
+                              r, g, b = 245, 158, 11
+                          if 0.665 <= ny <= 0.715 and 0.36 <= nx <= 0.64:
+                              r, g, b = 4, 120, 87
+                      row.extend([r, g, b, 255])
+                  rows.append(bytes(row))
+              raw = b"".join(rows)
+              def chunk(tag, data):
+                  return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+              ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
+              png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
+              os.makedirs(os.path.dirname(path), exist_ok=True)
+              with open(path, "wb") as f:
+                  f.write(png)
+
+          sizes = {"mipmap-mdpi": 48, "mipmap-hdpi": 72, "mipmap-xhdpi": 96, "mipmap-xxhdpi": 144, "mipmap-xxxhdpi": 192}
+          for folder, sz in sizes.items():
+              for name in ["ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"]:
+                  write_png(f"android/app/src/main/res/{folder}/{name}", sz)
+          PY
+
           npx cap sync android
 
       - name: Build & Sign Release APK
@@ -140,8 +215,8 @@ jobs:
       - name: Publish Direct APK Link to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: Simple Grocery POS v1.0.${{ github.run_number }}
+          tag_name: v2.0.${{ github.run_number }}
+          name: Simple Grocery POS v2.0.${{ github.run_number }}
           make_latest: true
           body: |
             ### 🔑 Firebase SHA-1 Fingerprint:
